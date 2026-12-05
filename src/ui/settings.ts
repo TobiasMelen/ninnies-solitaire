@@ -62,6 +62,11 @@ export interface Settings {
   landscaperClaims: boolean;
   /** Your last Landscaper opponents (style and level each), the starting point for the next game. */
   landscaperLineup: { style: string; level: number }[] | null;
+  /** Pool: show where the struck ball and the cue ball head after they meet. */
+  poolGuide: boolean;
+  poolFast: boolean;
+  /** Who you last played pool against ('solo' is on your own). */
+  poolOpponent: 'solo' | 'easy' | 'medium' | 'hard';
   /** 'auto' follows the device's language. */
   lang: 'auto' | Lang;
   /** Skip the setup step when starting that game (the "Remember" box). */
@@ -70,6 +75,7 @@ export interface Settings {
   rememberSpite: boolean;
   rememberFreecell: boolean;
   rememberLandscaper: boolean;
+  rememberPool: boolean;
 }
 
 const KEY = 'ninnies.settings.v1';
@@ -104,12 +110,16 @@ const DEFAULTS: Settings = {
   landscaperBigBoy: true,
   landscaperClaims: true,
   landscaperLineup: null,
+  poolGuide: true,
+  poolFast: false,
+  poolOpponent: 'medium',
   lang: 'auto',
   rememberSpider: false,
   rememberHearts: false,
   rememberSpite: false,
   rememberFreecell: false,
   rememberLandscaper: false,
+  rememberPool: false,
 };
 
 type Listener = (s: Settings) => void;

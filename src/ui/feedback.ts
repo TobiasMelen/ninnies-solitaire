@@ -463,6 +463,30 @@ export const sfx = {
     swoosh(0.2, 0.08, 0, 1200, 500);
     land(0.2, 0.6);
   },
+  /** Pool: the cue tip on the cue ball (`strength` 0–1 here and below). */
+  cue: (strength: number) => {
+    tap(1900, 0.035, 0.05 + 0.12 * strength);
+    thump(0.05 + 0.12 * strength, 0, 2.1);
+  },
+  /** Two balls meeting: a hard, bright click. */
+  clack: (strength: number) => {
+    const vary = 0.92 + Math.random() * 0.16;
+    crackle(3100 * vary, 0.028, 0.1 + 0.5 * strength, 0, 5);
+    crackle(5600 * vary, 0.012, 0.04 + 0.22 * strength, 0, 3);
+    if (strength > 0.3) thump(0.08 * strength, 0, 2.6);
+  },
+  /** A ball coming off a cushion: a dull bump. */
+  cushion: (strength: number) => {
+    thump(0.05 + 0.16 * strength, 0, 1.15 + Math.random() * 0.2);
+    tap(650, 0.05, 0.03 + 0.05 * strength);
+  },
+  /** A ball dropping into a pocket and rattling down. */
+  pocket: () => {
+    thump(0.22, 0, 0.85);
+    thump(0.13, 0.085, 0.65);
+    crackle(1100, 0.05, 0.07, 0.05, 3);
+    crackle(900, 0.05, 0.05, 0.14, 3);
+  },
   /** Menu buttons: a short wooden knock, like the chunky buttons of old strategy games. */
   ui: (pressed = true) => {
     crackle(pressed ? 950 : 1250, 0.035, 0.09, 0, 7);

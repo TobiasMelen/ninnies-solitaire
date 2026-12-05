@@ -3278,3 +3278,91 @@ button.ls-lineup-who {
   width: 100%;
   height: 100%;
 }
+
+/* ───────────────────────── pool ───────────────────────── */
+
+.pool-root {
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pool-root canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+/* Whose shot it is and what they're on, on a pill under the table. */
+.pool-info {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  z-index: 20;
+  translate: -50% 0;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 6px 14px;
+  border-radius: 16px;
+  background: var(--sheet-bg, #f4ead2);
+  color: var(--sheet-ink, #2b2117);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
+  text-wrap: balance;
+  pointer-events: none;
+}
+.pool-info[hidden] {
+  display: none;
+}
+.pool-group {
+  font-size: 10px;
+  font-style: normal;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.8;
+}
+/* Choosing who to play: four big buttons on the card. */
+.pool-pick .pool-opps {
+  grid-template-columns: repeat(4, 1fr);
+}
+.pool-pick .ls-lineup-tip {
+  margin: 12px 0 0;
+}
+.suit-pick.two {
+  grid-template-columns: repeat(2, 1fr);
+}
+/* Start-screen tile art: three little balls. */
+.tile-art.pool-art {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: center;
+}
+.mini-ball {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  --ball: #f4c41a;
+  background:
+    radial-gradient(circle at 34% 28%, rgba(255, 255, 255, 0.75) 0 7%, transparent 22%),
+    radial-gradient(circle at 50% 50%, #f6f0e2 0 30%, transparent 32%),
+    radial-gradient(circle at 40% 35%, var(--ball), color-mix(in srgb, var(--ball) 62%, #000) 100%);
+  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.4);
+  color: #181818;
+  font: 800 9px/1 system-ui, sans-serif;
+}
+.mini-ball[data-n='8'] {
+  --ball: #26262a;
+}
+/* The 9: white with a yellow band. */
+.mini-ball[data-n='9'] {
+  background:
+    radial-gradient(circle at 34% 28%, rgba(255, 255, 255, 0.75) 0 7%, transparent 22%),
+    radial-gradient(circle at 50% 50%, #f6f0e2 0 30%, transparent 32%),
+    linear-gradient(180deg, #f6f0e2 0 22%, #f4c41a 22% 78%, #e3dccb 78%);
+}

@@ -6,6 +6,8 @@ import type { Level } from './games/spite/ai';
 import { SpiteGame } from './games/spite/SpiteGame';
 import { FreeCellGame } from './games/freecell/FreeCellGame';
 import { LandscaperGame } from './games/landscaper/LandscaperGame';
+import { PoolGame } from './games/pool/PoolGame';
+import type { Variant } from './games/pool/rules';
 import type { SuitCount } from './games/spider/rules';
 import { MOVE_MS, courtUrl } from './ui/cardLayer';
 import { Bunny } from './ui/bunny';
@@ -151,7 +153,7 @@ for (const type of ['gesturestart', 'gesturechange', 'dblclick']) {
 
 // ───────── games ─────────
 
-type AnyGame = SpiderGame | HeartsGame | SpiteGame | FreeCellGame | LandscaperGame;
+type AnyGame = SpiderGame | HeartsGame | SpiteGame | FreeCellGame | LandscaperGame | PoolGame;
 type GameOf<T extends GameId> = T extends 'spider'
   ? SpiderGame
   : T extends 'hearts'
@@ -160,7 +162,9 @@ type GameOf<T extends GameId> = T extends 'spider'
       ? SpiteGame
       : T extends 'freecell'
         ? FreeCellGame
-        : LandscaperGame;
+        : T extends 'pool'
+          ? PoolGame
+          : LandscaperGame;
 const LAST_KEY = 'ninnies.lastGame';
 
 const bunny = new Bunny(board);
@@ -231,7 +235,9 @@ function getGame(id: GameId): AnyGame {
             ? new SpiteGame(layer, hooks)
             : id === 'freecell'
               ? new FreeCellGame(layer, hooks)
-              : new LandscaperGame(layer, hooks);
+              : id === 'pool'
+                ? new PoolGame(layer, hooks)
+                : new LandscaperGame(layer, hooks);
     games[id] = g;
   }
   return g;
@@ -349,6 +355,7 @@ function savedSummary(id: GameId): string | null {
   if (id === 'hearts') return HeartsGame.saved();
   if (id === 'spite') return SpiteGame.saved();
   if (id === 'landscaper') return LandscaperGame.saved();
+  if (id === 'pool') return PoolGame.saved();
   if (id === 'freecell') {
     const f = FreeCellGame.saved();
     return f ? t('freecell.status', { moves: tn('moves', f.moves), time: fmtTime(f.ms) }) : null;
@@ -444,6 +451,16 @@ $('#landscaper-play').addEventListener('click', () =>
     g.newGame();
     g.unpause();
   }),
+);
+home.querySelectorAll<HTMLElement>('[data-pool]').forEach((btn) =>
+  btn.addEventListener('click', () =>
+    setup('pool', t('pool.setupLine', { game: btn.querySelector('b')!.textContent! }), () => {
+      const g = switchTo('pool');
+      hideHome();
+      g.newGame(btn.dataset.pool as Variant);
+      g.unpause();
+    }),
+  ),
 );
 $('#freecell-play').addEventListener('click', () =>
   setup('freecell', t('freecell.setupLine'), () => {
@@ -614,6 +631,8 @@ const TOGGLES: Toggle[] = [
   { key: 'landscaperFarmers', group: 'play', games: ['landscaper'] },
   { key: 'landscaperFast', group: 'play', games: ['landscaper'] },
   { key: 'landscaperClaims', group: 'play', games: ['landscaper'] },
+  { key: 'poolGuide', group: 'play', games: ['pool'] },
+  { key: 'poolFast', group: 'play', games: ['pool'] },
   { key: 'fourColour', group: 'cards' },
   { key: 'largePrint', group: 'cards' },
   { key: 'sound', group: 'feel' },
@@ -646,6 +665,7 @@ const GAME_OPTIONS: { id: GameId; remember: keyof Settings }[] = [
   { id: 'spite', remember: 'rememberSpite' },
   { id: 'freecell', remember: 'rememberFreecell' },
   { id: 'landscaper', remember: 'rememberLandscaper' },
+  { id: 'pool', remember: 'rememberPool' },
 ];
 const gameName = (id: GameId) => t(`${id}.name` as Key);
 
