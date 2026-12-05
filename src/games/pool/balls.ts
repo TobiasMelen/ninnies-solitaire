@@ -33,43 +33,73 @@ const DOT_COS = Math.cos((8.5 * Math.PI) / 180);
 export const colourOf = (n: number) => COLOURS[n === 0 ? 0 : n <= 8 ? n : n - 8];
 export const css = (c: readonly number[]) => `rgb(${c[0]},${c[1]},${c[2]})`;
 
-/** Turn `q` by `angle` about the axis (ax, ay, 0) lying in the table. */
-export function roll(q: Quat, ax: number, ay: number, angle: number) {
+/** Turn `q` by `angle` about the unit axis (ax, ay, az), as seen on screen. */
+function spin(q: Quat, ax: number, ay: number, az: number, angle: number) {
   const s = Math.sin(angle / 2);
   const rw = Math.cos(angle / 2);
   const rx = ax * s;
   const ry = ay * s;
+  const rz = az * s;
   const [w, x, y, z] = q;
-  q[0] = rw * w - rx * x - ry * y;
-  q[1] = rw * x + rx * w + ry * z;
-  q[2] = rw * y - rx * z + ry * w;
-  q[3] = rw * z + rx * y - ry * x;
+  q[0] = rw * w - rx * x - ry * y - rz * z;
+  q[1] = rw * x + rx * w + ry * z - rz * y;
+  q[2] = rw * y - rx * z + ry * w + rz * x;
+  q[3] = rw * z + rx * y - ry * x + rz * w;
   const n = Math.hypot(q[0], q[1], q[2], q[3]);
   for (let i = 0; i < 4; i++) q[i] /= n;
 }
 
+/** Turn `q` by `angle` about the axis (ax, ay, 0) lying in the table. */
+export const roll = (q: Quat, ax: number, ay: number, angle: number) => spin(q, ax, ay, 0, angle);
+
+/** Number up and level: the unturned ball, or that turned half over about x. */
+const UP: Quat[] = [
+  [1, 0, 0, 0],
+  [0, 1, 0, 0],
+];
+
 /**
- * Ease `q` a share `k` of the way to showing a number straight up at the viewer (there's one on
- * each side of a ball; whichever is nearer). Returns the angle still to go.
+ * Ease `q` a share `k` of the way (at most `most` radians) to showing a number straight up at the
+ * viewer; there's one on each side of a ball. (ax, ay) is the axis the ball was last rolling
+ * about: it never turns back against its roll, but carries on round the long way instead, as if
+ * it rolled a touch further. Returns the angle that was still to go.
  */
-export function faceUp(q: Quat, k: number): number {
-  // Number up and level is the unturned ball, or that turned half over about x.
-  const front = Math.abs(q[0]);
-  const back = Math.abs(q[1]);
-  const t: Quat = front >= back ? [Math.sign(q[0]) || 1, 0, 0, 0] : [0, Math.sign(q[1]) || 1, 0, 0];
-  const dot = Math.min(1, Math.max(front, back));
-  const left = 2 * Math.acos(dot);
-  if (left < 0.004) {
-    q[0] = t[0];
-    q[1] = t[1];
-    q[2] = q[3] = 0;
+export function faceUp(q: Quat, k: number, ax = 0, ay = 0, most = Infinity): number {
+  let angle = Infinity;
+  let x = 0;
+  let y = 0;
+  let z = 1;
+  let goal = UP[0];
+  for (const t of UP) {
+    // The turn that takes the ball from where it is to this goal: t × q⁻¹, the short way round.
+    let dw = t[0] * q[0] + t[1] * q[1];
+    let dx = t[1] * q[0] - t[0] * q[1];
+    let dy = -t[0] * q[2] - t[1] * q[3];
+    let dz = -t[0] * q[3] + t[1] * q[2];
+    if (dw < 0) [dw, dx, dy, dz] = [-dw, -dx, -dy, -dz];
+    const len = Math.hypot(dx, dy, dz);
+    let a = 2 * Math.acos(Math.min(1, dw));
+    if (len > 1e-9) {
+      dx /= len;
+      dy /= len;
+      dz /= len;
+    }
+    // Against the roll: the other way round instead.
+    if (a > 0.2 && dx * ax + dy * ay < -0.25) {
+      a = 2 * Math.PI - a;
+      dx = -dx;
+      dy = -dy;
+      dz = -dz;
+    }
+    if (a < angle) [angle, x, y, z, goal] = [a, dx, dy, dz, t];
+  }
+  if (angle < 0.004) {
+    const sign = goal[0] * q[0] + goal[1] * q[1] < 0 ? -1 : 1;
+    for (let i = 0; i < 4; i++) q[i] = goal[i] * sign;
     return 0;
   }
-  // Near enough a slerp for the small steps taken here.
-  for (let i = 0; i < 4; i++) q[i] += (t[i] - q[i]) * k;
-  const n = Math.hypot(q[0], q[1], q[2], q[3]);
-  for (let i = 0; i < 4; i++) q[i] /= n;
-  return left;
+  spin(q, x, y, z, Math.min(angle * k, most));
+  return angle;
 }
 
 export class BallPainter {

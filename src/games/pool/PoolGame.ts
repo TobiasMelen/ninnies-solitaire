@@ -6,7 +6,7 @@ import { haptic, sfx, unlockAudio } from '../../ui/feedback';
 import { settings, updateSettings } from '../../ui/settings';
 import { ADVISOR, type Plan, SKILLS, choosePlan } from './ai';
 import { BallPainter, type Quat, colourOf, css, faceUp, roll } from './balls';
-import { DT, GAP_CORNER, GAP_SIDE, LENGTH, POCKETS, R, type Shot, V_MAX, WIDTH, newShot, run, sight, step, strike } from './physics';
+import { DT, GAP_CORNER, GAP_SIDE, LENGTH, POCKETS, R, ROLL, type Shot, V_MAX, WIDTH, newShot, run, sight, step, strike } from './physics';
 import { FOOT, HEAD, type Opponent, type Outcome, type PoolState, type Variant, canPlace, legalTargets, newGame, remaining, resolve } from './rules';
 
 const SAVE_KEY = 'ninnies.pool.save.v1';
@@ -44,6 +44,8 @@ export class PoolGame extends TableGame<PoolState> {
   /** How each ball is turned, and whether its picture needs redrawing. */
   private turned: Quat[] = Array.from({ length: 16 }, () => [1, 0, 0, 0]);
   private stale: boolean[] = new Array(16).fill(true);
+  /** The axis (on screen) each ball was last rolling about. */
+  private rolled: [number, number][] = Array.from({ length: 16 }, () => [0, 0]);
   /** Canvas pixels per metre, where the playing area starts, and which way the table lies. */
   private view = { s: 1, ox: 0, oy: 0, portrait: true, dpr: 1 };
 
@@ -190,6 +192,7 @@ export class PoolGame extends TableGame<PoolState> {
     this.foe = null;
     this.hintShown = null;
     this.sinking.clear();
+    this.rolled.forEach((a) => (a[0] = a[1] = 0));
   }
 
   /** Paused mid-shot: the balls finish their run unseen, so the saved table is a settled one. */
@@ -626,20 +629,24 @@ export class PoolGame extends TableGame<PoolState> {
         const [sx, sy] = this.turn((b.wx + before[n][0]) / 2, (b.wy + before[n][1]) / 2);
         const speed = Math.hypot(sx, sy);
         if (speed < 1e-6) return;
+        this.rolled[n] = [-sy / speed, sx / speed];
         roll(this.turned[n], -sy / speed, sx / speed, (speed * steps * DT) / R);
         this.stale[n] = true;
       });
       if (!moving) this.landed();
     }
 
-    // Slowing to a stop, a ball eases round until its number faces up.
+    // Slowing to a stop, a ball turns a little further than its roll alone would take it (never
+    // back), so that its number is facing up as it comes to rest.
     for (let n = 1; n < s.balls.length; n++) {
       const b = s.balls[n];
       if (!b.on) continue;
       const speed = Math.hypot(b.wx, b.wy);
       if (speed >= SETTLE) continue;
-      const rate = speed > 0 ? 9 * (1 - speed / SETTLE) ** 2 : 11;
-      if (faceUp(this.turned[n], 1 - Math.exp(-dt * rate)) > 0) {
+      // Still rolling: be there by the time it stops. At rest: finish off gently.
+      const rate = speed > 0 ? 3 / Math.max(0.05, speed / ROLL) : 9;
+      const most = dt * Math.max(7, (0.8 * speed) / R);
+      if (faceUp(this.turned[n], 1 - Math.exp(-dt * rate), this.rolled[n][0], this.rolled[n][1], most) > 0) {
         this.stale[n] = true;
         busy = true;
       }

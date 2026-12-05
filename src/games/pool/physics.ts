@@ -22,7 +22,7 @@ export const V_MAX = 5.6;
 /** Deceleration while sliding (cloth against a ball not yet rolling true). */
 const SLIDE = 2.4;
 /** Deceleration while rolling. */
-const ROLL = 0.36;
+export const ROLL = 0.36;
 const BOUNCE_BALL = 0.95;
 const BOUNCE_RAIL = 0.72;
 const BOUNCE_JAW = 0.5;
