@@ -3281,20 +3281,23 @@ button.ls-lineup-who {
 
 /* ───────────────────────── pool ───────────────────────── */
 
-.pool-root {
+.pool-root,
+.burrow-root {
   overflow: hidden;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
 }
-.pool-root canvas {
+.pool-root canvas,
+.burrow-root canvas {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
 }
 /* Whose shot it is and what they're on, on a pill under the table. */
-.pool-info {
+.pool-info,
+.burrow-info {
   position: absolute;
   left: 50%;
   bottom: 8px;
@@ -3314,7 +3317,8 @@ button.ls-lineup-who {
   text-wrap: balance;
   pointer-events: none;
 }
-.pool-info[hidden] {
+.pool-info[hidden],
+.burrow-info[hidden] {
   display: none;
 }
 .pool-group {
@@ -3365,4 +3369,34 @@ button.ls-lineup-who {
     radial-gradient(circle at 34% 28%, rgba(255, 255, 255, 0.75) 0 7%, transparent 22%),
     radial-gradient(circle at 50% 50%, #f6f0e2 0 30%, transparent 32%),
     linear-gradient(180deg, #f6f0e2 0 22%, #f4c41a 22% 78%, #e3dccb 78%);
+}
+
+/* ───────────────────────── burrow ───────────────────────── */
+
+/* Start-screen tile art: three numbered clods of earth. */
+.tile-art.burrow-art {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+  justify-content: center;
+  background: #3a2a1c;
+}
+.mini-clod {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 4px;
+  background: #e2b64a;
+  box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.18);
+  color: #fff;
+  font: 800 11px/1 system-ui, sans-serif;
+}
+.mini-clod[data-k='b'] {
+  border-radius: 12px 4px 4px 4px;
+  background: #e07a35;
+}
+.mini-clod[data-k='c'] {
+  border-radius: 4px 4px 12px 4px;
+  background: #b8405e;
 }
