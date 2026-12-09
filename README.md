@@ -8,6 +8,7 @@ Touch-first solitaire for the browser. No backend, no accounts, works offline on
 
 - **Spider** — 1, 2 or 4 suits.
 - **Burrow** — fire volleys of balls to dig up through numbered blocks to daylight.
+- **Shape Escape** — slide coloured shapes around each other and out through the gate of their colour.
 - **Pool** — 8-ball and 9-ball, on your own or against an opponent. Pull back anywhere to aim, let go to shoot.
 
 ## Features
@@ -38,5 +39,6 @@ Pushing to `main` deploys to GitHub Pages via `.github/workflows/pages.yml`.
 - `src/core` — cards and seeded shuffle, shared by all games.
 - `src/ui` — card renderer, settings, sound/haptics.
 - `src/games/burrow` — `rules.ts` (the shaft, the balls' flight; pure, tested) and `BurrowGame.ts` (canvas, input).
+- `src/games/escape` — `rules.ts` (the tray, slides, gates and hints; pure, tested; every tray is built backwards so it can always be emptied) and `EscapeGame.ts` (canvas, dragging).
 - `src/games/pool` — `physics.ts` and `rules.ts` (pure, tested), `ai.ts`, `balls.ts` (balls drawn as turning spheres on a 2D canvas) and `PoolGame.ts`.
 - `src/games/spider` — `rules.ts` (pure, tested) and `SpiderGame.ts` (layout, input, animation).

@@ -316,5 +316,20 @@
   "burrow.lost": "Slut på skott",
   "burrow.lostLine": "{rows} rader från ytan",
   "burrow.shotsUsed": "Skott",
-  "burrow.climbed": "Grävda rader"
+  "burrow.climbed": "Grävda rader",
+  "escape.name": "Formflykten",
+  "escape.blurb": "Skjut formerna förbi varandra och ut genom porten i deras färg.",
+  "escape.small": "Liten",
+  "escape.smallSub": "8 former",
+  "escape.medium": "Mellan",
+  "escape.mediumSub": "12 former",
+  "escape.large": "Stor",
+  "escape.largeSub": "17 former",
+  "escape.saved": "Formflykten · {left} former kvar · {moves} drag",
+  "escape.howTo": "Dra en form för att skjuta den. Den lämnar brickan genom en port i sin egen färg som den får plats i.",
+  "escape.left": "Kvar",
+  "escape.moves": "Drag",
+  "escape.shapes": "Former",
+  "escape.won": "Alla ute!",
+  "escape.wonLine": "Alla {shapes} former kom ut på {moves} drag"
 }

@@ -3282,14 +3282,16 @@ button.ls-lineup-who {
 /* ───────────────────────── pool ───────────────────────── */
 
 .pool-root,
-.burrow-root {
+.burrow-root,
+.escape-root {
   overflow: hidden;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
 }
 .pool-root canvas,
-.burrow-root canvas {
+.burrow-root canvas,
+.escape-root canvas {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -3297,7 +3299,8 @@ button.ls-lineup-who {
 }
 /* Whose shot it is and what they're on, on a pill under the table. */
 .pool-info,
-.burrow-info {
+.burrow-info,
+.escape-info {
   position: absolute;
   left: 50%;
   bottom: 8px;
@@ -3318,7 +3321,8 @@ button.ls-lineup-who {
   pointer-events: none;
 }
 .pool-info[hidden],
-.burrow-info[hidden] {
+.burrow-info[hidden],
+.escape-info[hidden] {
   display: none;
 }
 .pool-group {
@@ -3399,4 +3403,30 @@ button.ls-lineup-who {
 .mini-clod[data-k='c'] {
   border-radius: 4px 4px 12px 4px;
   background: #b8405e;
+}
+
+/* ───────────────────────── shape escape ───────────────────────── */
+
+/* Start-screen tile art: three studded shapes on a tray. */
+.tile-art.escape-art {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: center;
+  background: #3b4252;
+}
+.mini-shape {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  background: radial-gradient(circle at 50% 45%, rgba(255, 255, 255, 0.3) 0 28%, transparent 30%) 0 0 / 11px 11px, #e8504a;
+  box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.22);
+}
+.mini-shape[data-k='b'] {
+  height: 33px;
+  background-color: #3d8fe0;
+}
+.mini-shape[data-k='c'] {
+  width: 33px;
+  background-color: #f2c230;
 }
