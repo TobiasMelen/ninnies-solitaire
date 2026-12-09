@@ -1,11 +1,17 @@
-import { randomSeed } from '../../core/cards';
 import { type GameHooks, store } from '../../core/game';
 import { TableGame } from '../../core/tableGame';
-import { t } from '../../i18n';
+import { type Key, t } from '../../i18n';
 import { haptic, sfx, unlockAudio } from '../../ui/feedback';
-import { DIR, type EscapeState, type Gate, type Piece, type Pos, type Size, exitAt, extent, hint, left, move, newGame, occupancy, reachable, undo } from './rules';
+import { DIR, type EscapeState, type Gate, ONE_WAY_FROM, type Piece, type Pos, exitAt, extent, hint, left, move, newGame, occupancy, reachable, stars, undo } from './rules';
 
-const SAVE_KEY = 'ninnies.escape.save.v1';
+const SAVE_KEY = 'ninnies.escape.save.v2';
+/** The next level to play, and the most stars won on each one cleared. */
+const PROGRESS_KEY = 'ninnies.escape.progress.v1';
+interface Progress {
+  next: number;
+  stars: Record<number, number>;
+}
+const progress = (): Progress => store.get<Progress>(PROGRESS_KEY) ?? { next: 1, stars: {} };
 /** Room kept clear under the tray (CSS pixels) for the words and the Hint Bunny's ears. */
 const FOOT_ROOM = 56;
 /** The tray's wall, in cells. */
@@ -62,15 +68,20 @@ export class EscapeGame extends TableGame<EscapeState> {
   }
 
   private static describe(s: EscapeState) {
-    return t('escape.saved', { left: left(s), moves: s.moves });
+    return t('escape.saved', { level: s.level, left: left(s), moves: s.moves });
+  }
+
+  /** The level a new game starts on. */
+  static nextLevel() {
+    return progress().next;
   }
 
   // ───────────────────────── controller ─────────────────────────
 
-  newGame(size: Size, seed = randomSeed()) {
+  newGame(level = EscapeGame.nextLevel()) {
     this.stopCascade();
     this.cancelAll();
-    this.state = newGame(size, seed);
+    this.state = newGame(level);
     this.clearAir();
     this.save();
     this.relayout();
@@ -78,11 +89,12 @@ export class EscapeGame extends TableGame<EscapeState> {
   }
 
   restart() {
-    this.newGame(this.state.size, this.state.seed);
+    this.newGame(this.state.level);
   }
 
+  /** On to the next level. */
   again() {
-    this.newGame(this.state.size);
+    this.newGame();
   }
 
   status() {
@@ -178,17 +190,24 @@ export class EscapeGame extends TableGame<EscapeState> {
 
   private finish() {
     const s = this.state;
+    const won = stars(s);
+    const p = progress();
+    p.stars[s.level] = Math.max(p.stars[s.level] ?? 0, won);
+    p.next = Math.max(p.next, s.level + 1);
+    store.set(PROGRESS_KEY, p);
     this.clearSave();
     sfx.win();
     this.after('result', 900, () =>
       this.hooks.finished({
-        title: t('escape.won'),
-        line: t('escape.wonLine', { shapes: s.pieces.length, moves: s.moves }),
+        title: t('escape.cleared', { level: s.level }),
+        line: `${'★'.repeat(won)}${'☆'.repeat(3 - won)}  ${won === 3 ? t('escape.atPar') : t('escape.overPar', { par: s.par })}`,
         stats: [
           { label: t('escape.moves'), value: String(s.moves) },
+          { label: t('escape.par'), value: String(s.par) },
           { label: t('escape.shapes'), value: String(s.pieces.length) },
         ],
         celebrate: true,
+        again: t('escape.next'),
       }),
     );
   }
@@ -198,8 +217,9 @@ export class EscapeGame extends TableGame<EscapeState> {
     if (!s) return;
     this.hooks.hud({
       stats: [
+        { label: t('escape.level'), value: String(s.level) },
         { label: t('escape.left'), value: String(left(s)) },
-        { label: t('escape.moves'), value: String(s.moves) },
+        { label: t('escape.moves'), value: String(s.moves), top: t('escape.parOf', { par: s.par }), hot: s.moves > s.par },
       ],
       canUndo: s.history.length > 0 && !s.over,
       hasUndo: true,
@@ -256,7 +276,7 @@ export class EscapeGame extends TableGame<EscapeState> {
     } catch {
       /* the pointer is already gone */
     }
-    this.drag = { id, grab: [bx - p.x, by - p.y], spots: reachable(s, p.cells, p.x, p.y, occ), from: [p.x, p.y], pos: [p.x, p.y] };
+    this.drag = { id, grab: [bx - p.x, by - p.y], spots: reachable(s, p, p.x, p.y, occ), from: [p.x, p.y], pos: [p.x, p.y] };
     sfx.pick();
     haptic(6);
     this.render();
@@ -542,10 +562,14 @@ export class EscapeGame extends TableGame<EscapeState> {
       c.restore();
     } else body(0, SHADES[p.colour]);
     body(-lip, HUES[p.colour]);
-    // A stud on each cell.
+    // A stud on each cell; a shape that only slides one way has arrows instead.
     for (const [cx, cy] of p.cells) {
       const px = ox + (cx + 0.5) * cu;
       const py = oy + (cy + 0.5) * cu - lip;
+      if (p.axis) {
+        this.drawArrows(px, py, cu, p.axis === 'x');
+        continue;
+      }
       c.fillStyle = 'rgba(0,0,0,0.13)';
       c.beginPath();
       c.arc(px, py + cu * 0.03, cu * 0.2, 0, Math.PI * 2);
@@ -557,10 +581,33 @@ export class EscapeGame extends TableGame<EscapeState> {
     }
   }
 
-  /** A word of help under the tray, until the first move. */
+  /** A double-headed arrow across a cell (or up and down it). */
+  private drawArrows(x: number, y: number, u: number, flat: boolean) {
+    const c = this.ctx;
+    const a = u * 0.26;
+    const b = u * 0.1;
+    const pt = (along: number, side: number): [number, number] => (flat ? [x + along, y + side] : [x + side, y + along]);
+    c.strokeStyle = 'rgba(255,255,255,0.85)';
+    c.lineWidth = u * 0.07;
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+    c.beginPath();
+    c.moveTo(...pt(-a, 0));
+    c.lineTo(...pt(a, 0));
+    for (const end of [-a, a]) {
+      const back = end - Math.sign(end) * b;
+      c.moveTo(...pt(back, -b));
+      c.lineTo(...pt(end, 0));
+      c.lineTo(...pt(back, b));
+    }
+    c.stroke();
+  }
+
+  /** A word of help under the tray, until the first move: how to play, and what's new when it arrives. */
   private renderInfo() {
     const s = this.state;
-    const text = s && !s.over && s.moves === 0 ? t('escape.howTo') : '';
+    const tip = !s || s.over || s.moves > 0 ? '' : s.level === 1 ? 'escape.howTo' : s.level === 3 ? 'escape.makeRoom' : s.level === ONE_WAY_FROM ? 'escape.oneWay' : '';
+    const text = tip ? t(tip as Key) : '';
     if (this.info.textContent !== text) this.info.textContent = text;
     this.info.hidden = !text;
   }

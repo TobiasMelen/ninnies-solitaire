@@ -10,7 +10,6 @@ import { PoolGame } from './games/pool/PoolGame';
 import { BurrowGame } from './games/burrow/BurrowGame';
 import type { Length } from './games/burrow/rules';
 import { EscapeGame } from './games/escape/EscapeGame';
-import type { Size } from './games/escape/rules';
 import type { Variant } from './games/pool/rules';
 import type { SuitCount } from './games/spider/rules';
 import { MOVE_MS, courtUrl } from './ui/cardLayer';
@@ -196,6 +195,7 @@ function showResult(r: Result) {
   $('#win-trophy').textContent = r.celebrate ? '🏆' : '🃏';
   $('#win-line').textContent = r.line;
   $('#win-stats').innerHTML = r.stats.map((s) => `<div><b>${s.value}</b><small>${s.label}</small></div>`).join('');
+  $('#dlg-win button[value="new"]').textContent = r.again ?? t('win.dealAgain');
   open(dlgWin);
 }
 
@@ -386,6 +386,7 @@ function showHome() {
   showContinues();
   const suits = SpiderGame.saved()?.suitCount ?? null;
   home.querySelectorAll<HTMLElement>('[data-suits]').forEach((b) => b.classList.toggle('current', Number(b.dataset.suits) === suits));
+  $('#escape-level').textContent = t('escape.levelN', { level: EscapeGame.nextLevel() });
   const level = SpiteGame.savedLevel();
   home.querySelectorAll<HTMLElement>('[data-level]').forEach((b) => b.classList.toggle('current', b.dataset.level === level));
   home.classList.remove('hidden');
@@ -486,15 +487,13 @@ home.querySelectorAll<HTMLElement>('[data-burrow]').forEach((btn) =>
     }),
   ),
 );
-home.querySelectorAll<HTMLElement>('[data-escape]').forEach((btn) =>
-  btn.addEventListener('click', () =>
-    setup('escape', '', () => {
-      const g = switchTo('escape');
-      hideHome();
-      g.newGame(btn.dataset.escape as Size);
-      g.unpause();
-    }),
-  ),
+$('#escape-play').addEventListener('click', () =>
+  setup('escape', '', () => {
+    const g = switchTo('escape');
+    hideHome();
+    g.newGame();
+    g.unpause();
+  }),
 );
 $('#freecell-play').addEventListener('click', () =>
   setup('freecell', t('freecell.setupLine'), () => {

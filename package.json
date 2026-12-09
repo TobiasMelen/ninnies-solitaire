@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:strength": "STRENGTH=1 vitest run"
+    "test:strength": "STRENGTH=1 vitest run",
+    "escape:levels": "vite-node scripts/escape-levels.ts"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

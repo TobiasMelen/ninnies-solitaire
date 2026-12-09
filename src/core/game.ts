@@ -25,6 +25,8 @@ export interface Result {
   stats: HudStat[];
   /** Play the cascade before showing the result. */
   celebrate: boolean;
+  /** What the play-again button says, when not "Deal again" (e.g. "Next level"). */
+  again?: string;
 }
 
 /** What the app shell gives every game. */
