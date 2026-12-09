@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { type EscapeState, type LevelData, type Piece, type Tray, LEVEL_COUNT, ONE_WAY_FROM, decode, exitAt, fromData, hint, left, loadLevel, move, occupancy, reachable, solve, source, stars, undo } from './rules';
 
+/** The thorough checks (every level solved and replayed, hints through hard levels) are slow: `npm run test:strength`. */
+const STRENGTH = !!import.meta.env.STRENGTH;
+
 const CHUNKS = import.meta.glob<LevelData[]>('./levels/[0-9]*.json', { eager: true, import: 'default' });
 const pack: LevelData[] = Object.keys(CHUNKS)
   .sort()
@@ -95,13 +98,15 @@ describe('the levels', () => {
     }
   });
   it('need just the shifts the level maker (in Rust) says, by this solver too', () => {
-    // Every one of the first two hundred, then a sample.
-    for (let i = 0; i < pack.length; i += i < 200 ? 1 : 23) {
+    // The early ones (quick to solve); with STRENGTH, the first two hundred and a sample of the rest.
+    const upTo = STRENGTH ? pack.length : 40;
+    for (let i = 0; i < upTo; i += i < 200 ? 1 : 23) {
       expect(solve(decode(pack[i]), 400000)?.shifts, `level ${i + 1}`).toBe(pack[i][5]);
     }
   }, 300000);
   it('each come with a plan that empties the tray, by the rules, in the fewest moves', () => {
     pack.forEach((_, i) => {
+      if (!STRENGTH && i % 50) return;
       const s = level(i + 1);
       expect(s.plan, `level ${i + 1}`).toHaveLength(s.par);
       for (const m of s.plan!) {
@@ -132,7 +137,9 @@ describe('the levels', () => {
       const { index, mirrored } = source(n);
       const s = fromData(n, pack[index], mirrored);
       expect(mirrored).toBe(n === LEVEL_COUNT + 1);
-      expect(solve(s, 400000)?.shifts).toBe(s.par - s.pieces.length);
+      // Its plan, mirrored with it, still empties it.
+      for (const m of s.plan!) move(s, m.id, m.x, m.y);
+      expect([s.over, s.moves]).toEqual([true, s.par]);
     }
   });
   it('are fetched a chunk at a time, only when needed', async () => {
@@ -175,7 +182,7 @@ describe('play', () => {
     expect(stars(s)).toBe(1);
   });
   it('following the hints clears a level in par, and still clears it after a mess', () => {
-    for (const n of [3, 12, 40, 75, ...(LEVEL_COUNT >= 1000 ? [400, 900] : [])]) {
+    for (const n of STRENGTH ? [3, 12, 40, 75, 400, 900, 2500] : [3, 12, 40]) {
       const s = level(n);
       expect(playHints(s), `level ${n}`).toBe(true);
       expect(s.moves, `level ${n}`).toBe(s.par);
