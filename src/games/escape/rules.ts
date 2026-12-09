@@ -1,4 +1,4 @@
-import LEVELS from './levels.json';
+import META from './levels/meta.json';
 
 /**
  * Shape Escape: a tray full of coloured shapes, with coloured gates in its walls. Slide the
@@ -10,7 +10,8 @@ import LEVELS from './levels.json';
  * A move is one drag: a shape slides as far as you like, round corners too. Taking a shape out
  * never hurts, so the only real choices are the moves that set a shape aside to make room for
  * another. How many of those a tray needs at the least (its "shifts") is what makes it hard;
- * `solve` finds them, and the levels (made by generate.ts) climb in shifts.
+ * `solve` finds them, and the levels climb in shifts. The levels are made by tools/escape-gen
+ * (Rust, same rules) and stored in chunks that are only fetched when they're about to be played.
  */
 
 export type Side = 'top' | 'right' | 'bottom' | 'left';
@@ -52,6 +53,8 @@ export interface EscapeState extends Tray {
   par: number;
   /** Where each piece started: the hints head back here when they've lost the thread. */
   start: Pos[];
+  /** A fewest-moves way to empty the tray from the start (older saves may not have one). */
+  plan?: Move[];
   moves: number;
   /** Each move as the piece moved and where it was before, for undo. */
   history: { id: number; x: number; y: number }[];
@@ -232,12 +235,18 @@ export function solve(tray: Tray, budget = 20000): Solution | null {
 
 // ───────────────────────── levels ─────────────────────────
 
-/** A level as stored: [w, h, gates, stones, pieces, shifts], kept short so the pack stays small. */
-export type LevelData = [number, number, [string, number, number, number][], number[], [number, string, number, number, string?][], number];
+/**
+ * A level as stored: [w, h, gates, stones, pieces, shifts, plan], kept short so the pack stays
+ * small. The plan is a fewest-moves solution, three characters a move: the shape (base 36), then
+ * the x and y it goes to.
+ */
+export type LevelData = [number, number, [string, number, number, number][], number[], [number, string, number, number, string?][], number, string?];
 
 const SIDES: Record<string, Side> = { t: 'top', r: 'right', b: 'bottom', l: 'left' };
-const PACK = LEVELS as unknown as LevelData[];
-export const LEVEL_COUNT = PACK.length;
+export const LEVEL_COUNT: number = META.count;
+const CHUNK: number = META.chunk;
+/** The first level with one-way shapes in it, to say what they are. */
+export const ONE_WAY_FROM: number = META.oneWayFrom;
 /** Past the last level, the hardest stretch of the pack comes round again, mirrored every other time. */
 const ENCORE = 30;
 
@@ -284,24 +293,87 @@ function mirror(t: Tray): Tray {
   };
 }
 
-export function newGame(level: number): EscapeState {
-  const lap = level > LEVEL_COUNT ? Math.floor((level - LEVEL_COUNT - 1) / ENCORE) : -1;
-  const i = lap < 0 ? level - 1 : LEVEL_COUNT - ENCORE + ((level - LEVEL_COUNT - 1) % ENCORE);
-  let tray = decode(PACK[i]);
-  if (lap % 2 === 0) tray = mirror(tray);
+/** Which stored level a level number plays, and whether mirrored (past the end of the pack). */
+export function source(level: number): { index: number; mirrored: boolean } {
+  if (level <= LEVEL_COUNT) return { index: level - 1, mirrored: false };
+  const lap = Math.floor((level - LEVEL_COUNT - 1) / ENCORE);
+  return { index: LEVEL_COUNT - ENCORE + ((level - LEVEL_COUNT - 1) % ENCORE), mirrored: lap % 2 === 0 };
+}
+
+/** A fresh game of a level, from its stored tray. */
+export function fromData(level: number, data: LevelData, mirrored = false): EscapeState {
+  let tray = decode(data);
+  let plan = (data[6]?.match(/.../g) ?? []).map((m) => ({ id: parseInt(m[0], 36), x: Number(m[1]), y: Number(m[2]) }));
+  if (mirrored) {
+    tray = mirror(tray);
+    plan = plan.map((m) => ({ ...m, x: tray.w - m.x - extent(tray.pieces[m.id].cells)[0] }));
+  }
   return {
     ...tray,
     level,
-    par: tray.pieces.length + PACK[i][5],
+    par: tray.pieces.length + data[5],
     start: tray.pieces.map((p) => [p.x, p.y]),
+    plan,
     moves: 0,
     history: [],
     over: false,
   };
 }
 
-/** The first level with one-way shapes in it, to say what they are. */
-export const ONE_WAY_FROM = PACK.findIndex((l) => l[4].some((p) => p[4])) + 1;
+// Each chunk is its own file, fetched the first time it's needed (and kept by the service
+// worker for offline play). Only the chunks in use stay in memory.
+const URLS = import.meta.glob<string>('./levels/[0-9]*.json', { query: '?url', import: 'default', eager: true });
+const chunkUrl = (i: number) => URLS[`./levels/${String(i).padStart(2, '0')}.json`];
+const held = new Map<number, Promise<LevelData[]>>();
+const KEEP = 2;
+
+function chunk(i: number): Promise<LevelData[]> {
+  let p = held.get(i);
+  if (!p) {
+    p = fetch(chunkUrl(i)).then((r) => {
+      if (!r.ok) throw new Error(`levels ${i}: ${r.status}`);
+      return r.json() as Promise<LevelData[]>;
+    });
+    // A failed fetch isn't kept, so it's tried again next time.
+    p.catch(() => held.delete(i));
+    held.set(i, p);
+  } else {
+    held.delete(i);
+    held.set(i, p);
+  }
+  // Forget the chunks used longest ago.
+  while (held.size > KEEP) held.delete(held.keys().next().value!);
+  return p;
+}
+
+/** A fresh game of a level, fetching its chunk if need be. */
+export async function loadLevel(level: number): Promise<EscapeState> {
+  const { index, mirrored } = source(level);
+  const data = (await chunk(Math.floor(index / CHUNK)))[index % CHUNK];
+  return fromData(level, data, mirrored);
+}
+
+/**
+ * Fetch every chunk once, quietly and one at a time, so the service worker has them all for
+ * offline play. The bodies are read and dropped straight away: nothing is kept in memory, and a
+ * level is only parsed from the cache when it's played.
+ */
+export async function warmAll() {
+  for (const url of Object.values(URLS)) {
+    try {
+      const r = await fetch(url, { priority: 'low' } as RequestInit);
+      await r.arrayBuffer();
+    } catch {
+      return; // offline: try again next visit
+    }
+  }
+}
+
+/** Make sure the chunk ten levels on is fetched too, so the next levels are there at once (and offline). */
+export function prefetch(level: number) {
+  const ahead = Math.floor(source(level + 10).index / CHUNK);
+  if (chunkUrl(ahead)) chunk(ahead).catch(() => {});
+}
 
 // ───────────────────────── play ─────────────────────────
 
@@ -345,8 +417,31 @@ export interface Hint {
 }
 
 /**
- * The best next move: a shape that can get out now; else the first move of the shortest way
- * out; else (if that's too far to look) a step back towards how the tray started.
+ * Where the level's plan has got to, if the tray is at one of its steps: the plan played from
+ * the start, skipping shapes that are already out (taking shapes out only ever makes room, so
+ * what's left of the plan still works).
+ */
+function onPlan(s: EscapeState): Move | null {
+  const at = s.start.map(([x, y]) => [x, y, 0]);
+  const here = () => s.pieces.every((p) => p.out || (at[p.id][2] === 0 && at[p.id][0] === p.x && at[p.id][1] === p.y));
+  for (const m of s.plan ?? []) {
+    if (s.pieces[m.id].out) continue;
+    if (here()) return m;
+    const gone = exitAt(s, s.pieces[m.id], m.x, m.y, occupancyAt(s, at, m.id)) ? 1 : 0;
+    at[m.id] = [m.x, m.y, gone];
+  }
+  return null;
+}
+
+/** `occupancy`, with the shapes where `at` says (and gone where it says they're out). */
+function occupancyAt(s: EscapeState, at: number[][], except: number) {
+  return occupancy({ ...s, pieces: s.pieces.map((p) => ({ ...p, x: at[p.id][0], y: at[p.id][1], out: p.out || at[p.id][2] === 1 })) }, except);
+}
+
+/**
+ * The best next move: a shape that can get out now; else the next step of the level's plan, if
+ * the tray is on it; else the first move of the shortest way out, if that's near enough to
+ * find quickly; else a step back towards how the tray started, where the plan picks up again.
  */
 export function hint(s: EscapeState): Hint | null {
   const live = s.pieces.filter((p) => !p.out);
@@ -354,6 +449,8 @@ export function hint(s: EscapeState): Hint | null {
     const to = wayOut(s, p);
     if (to) return { id: p.id, to, exits: true };
   }
+  const next = onPlan(s);
+  if (next) return { id: next.id, to: [next.x, next.y], exits: false };
   const sol = solve(s, 25000);
   if (sol) {
     const m = sol.moves[0];

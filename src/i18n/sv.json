@@ -329,9 +329,9 @@
   "escape.level": "Nivå",
   "escape.levelN": "Nivå {level}",
   "escape.par": "Minst",
-  "escape.parOf": "bäst {par}",
   "escape.cleared": "Nivå {level} klar!",
   "escape.atPar": "På så få drag som det går",
   "escape.overPar": "Det går på {par} drag",
-  "escape.next": "Nästa nivå"
+  "escape.next": "Nästa nivå",
+  "escape.offline": "Kunde inte hämta nästa nivåer. Kolla anslutningen och försök igen."
 }

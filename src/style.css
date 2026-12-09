@@ -3430,3 +3430,11 @@ button.ls-lineup-who {
   width: 33px;
   background-color: #f2c230;
 }
+
+/* Shape Escape's move count shows the fewest possible beside it, on the same line. */
+#stats .of {
+  font-size: 0.68em;
+  font-style: normal;
+  opacity: 0.6;
+  margin-left: 1px;
+}

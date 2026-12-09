@@ -120,6 +120,24 @@ function tap(freq: number, dur: number, gain: number, when = 0) {
   src.stop(t + dur + 0.02);
 }
 
+/** A wooden block knocked: a short note that drops in pitch as it dies, like a hollow toy brick. */
+function knock(freq: number, gain: number, when = 0, dur = 0.09) {
+  const a = ready();
+  if (!a || !out) return;
+  const t = a.currentTime + when;
+  const osc = a.createOscillator();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(freq * 1.6, t);
+  osc.frequency.exponentialRampToValueAtTime(freq, t + 0.025);
+  const g = a.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(gain, t + 0.004);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  osc.connect(g).connect(out);
+  osc.start(t);
+  osc.stop(t + dur + 0.02);
+}
+
 /** Card sliding over felt: a sweeping band of noise with its top end cut off and soft fades. */
 function swoosh(dur: number, gain: number, when = 0, from = 450, to = 1300) {
   const a = ready();
@@ -462,6 +480,31 @@ export const sfx = {
   undo: () => {
     swoosh(0.2, 0.08, 0, 1200, 500);
     land(0.2, 0.6);
+  },
+  /** Shape Escape: picking a shape up, a light hollow knock. */
+  blockPick: () => {
+    knock(520, 0.09);
+    tap(3000, 0.03, 0.03);
+  },
+  /** A shape clicking over into the next cell; `n` nudges the pitch so a long slide ripples. */
+  blockStep: (n = 0) => tap(2400 + (n % 5) * 180, 0.025, 0.035),
+  /** Pushed against something it can't get past: a dull bump. */
+  blockBump: () => {
+    knock(150, 0.1, 0, 0.12);
+    thump(0.05, 0, 1.6);
+  },
+  /** Let go: settles into place. */
+  blockLand: () => {
+    knock(330, 0.08, 0, 0.07);
+    tap(900, 0.05, 0.05);
+  },
+  /** Out through its gate: a whoop up and a bright pop; `streak` lifts it a step each time shapes leave in quick succession. */
+  blockOut: (streak = 0) => {
+    const up = Math.pow(2, Math.min(streak, 7) * 2 / 12);
+    swoosh(0.16, 0.06, 0, 500 * up, 2200 * up);
+    knock(440 * up, 0.08, 0.02, 0.1);
+    bell(880 * up, 0.5, 0.06, 0.07);
+    bell(1320 * up, 0.4, 0.03, 0.1);
   },
   /** Pool: the cue tip on the cue ball (`strength` 0–1 here and below). */
   cue: (strength: number) => {

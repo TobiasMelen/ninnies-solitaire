@@ -329,9 +329,9 @@
   "escape.level": "Level",
   "escape.levelN": "Level {level}",
   "escape.par": "Fewest",
-  "escape.parOf": "best {par}",
   "escape.cleared": "Level {level} cleared!",
   "escape.atPar": "In the fewest moves possible",
   "escape.overPar": "It can be done in {par} moves",
-  "escape.next": "Next level"
+  "escape.next": "Next level",
+  "escape.offline": "Couldn't fetch the next levels. Check your connection and try again."
 }

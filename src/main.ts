@@ -10,6 +10,7 @@ import { PoolGame } from './games/pool/PoolGame';
 import { BurrowGame } from './games/burrow/BurrowGame';
 import type { Length } from './games/burrow/rules';
 import { EscapeGame } from './games/escape/EscapeGame';
+import { warmAll } from './games/escape/rules';
 import type { Variant } from './games/pool/rules';
 import type { SuitCount } from './games/spider/rules';
 import { MOVE_MS, courtUrl } from './ui/cardLayer';
@@ -838,4 +839,12 @@ watchForUpdates({
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  // Once the service worker is looking after the page, and the page has nothing better to do,
+  // fetch all of Shape Escape's levels through it so they're there offline.
+  navigator.serviceWorker.ready.then(async () => {
+    const sw = navigator.serviceWorker;
+    if (!sw.controller) await new Promise((r) => sw.addEventListener('controllerchange', r, { once: true }));
+    const idle = (window as Window & { requestIdleCallback?: (f: () => void) => void }).requestIdleCallback ?? ((f) => setTimeout(f, 3000));
+    idle(() => void warmAll());
+  });
 }

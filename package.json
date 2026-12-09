@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:strength": "STRENGTH=1 vitest run",
-    "escape:levels": "vite-node scripts/escape-levels.ts"
+    "escape:levels": "cargo run --release --manifest-path tools/escape-gen/Cargo.toml --"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

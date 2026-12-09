@@ -1,0 +1,16 @@
+[package]
+name = "escape-gen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rayon = "1.12"
+rustc-hash = "2.1"
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

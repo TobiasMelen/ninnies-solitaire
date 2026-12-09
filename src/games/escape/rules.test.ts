@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { spec } from './generate';
-import { type EscapeState, type Piece, type Tray, LEVEL_COUNT, ONE_WAY_FROM, decode, exitAt, hint, left, move, newGame, occupancy, reachable, solve, stars, undo } from './rules';
-import LEVELS from './levels.json';
+import { describe, expect, it, vi } from 'vitest';
+import { type EscapeState, type LevelData, type Piece, type Tray, LEVEL_COUNT, ONE_WAY_FROM, decode, exitAt, fromData, hint, left, loadLevel, move, occupancy, reachable, solve, source, stars, undo } from './rules';
+
+const CHUNKS = import.meta.glob<LevelData[]>('./levels/[0-9]*.json', { eager: true, import: 'default' });
+const pack: LevelData[] = Object.keys(CHUNKS)
+  .sort()
+  .flatMap((k) => CHUNKS[k]);
+const level = (n: number) => fromData(n, pack[n - 1]);
 
 /** A tray with just the pieces given, and the gates given. */
 function tray(pieces: Partial<Piece>[], gates: Tray['gates'], w = 4, h = 4): EscapeState {
@@ -81,38 +85,73 @@ describe('the solver', () => {
 });
 
 describe('the levels', () => {
-  const pack = LEVELS as unknown as Parameters<typeof decode>[0][];
-  it('are all there, every shape in the tray, nothing overlapping', () => {
-    expect(LEVEL_COUNT).toBe(100);
+  it('are all there, in chunks of a hundred, every shape in the tray, nothing overlapping', () => {
+    expect(pack).toHaveLength(LEVEL_COUNT);
+    for (const k of Object.keys(CHUNKS).sort().slice(0, -1)) expect(CHUNKS[k]).toHaveLength(100);
     for (const l of pack) {
       const t = decode(l);
       expect([...occupancy(t)].filter((v) => v >= 0)).toHaveLength(t.pieces.reduce((n, p) => n + p.cells.length, 0));
       for (const g of t.gates) expect(t.pieces.some((p) => p.colour === g.colour)).toBe(true);
     }
   });
-  it('each needs just the shifts it says, close to what its place on the ladder asks', () => {
-    pack.forEach((l, i) => {
-      const sol = solve(decode(l), 300000);
-      expect(sol?.shifts, `level ${i + 1}`).toBe(l[5]);
-      const [lo, hi] = spec(i + 1).shifts;
-      expect(l[5], `level ${i + 1}`).toBeGreaterThanOrEqual(lo - 1);
-      expect(l[5], `level ${i + 1}`).toBeLessThanOrEqual(hi + 1);
+  it('need just the shifts the level maker (in Rust) says, by this solver too', () => {
+    // Every one of the first two hundred, then a sample.
+    for (let i = 0; i < pack.length; i += i < 200 ? 1 : 23) {
+      expect(solve(decode(pack[i]), 400000)?.shifts, `level ${i + 1}`).toBe(pack[i][5]);
+    }
+  }, 300000);
+  it('each come with a plan that empties the tray, by the rules, in the fewest moves', () => {
+    pack.forEach((_, i) => {
+      const s = level(i + 1);
+      expect(s.plan, `level ${i + 1}`).toHaveLength(s.par);
+      for (const m of s.plan!) {
+        const p = s.pieces[m.id];
+        const spots = reachable(s, p, p.x, p.y, occupancy(s, p.id));
+        expect(spots.some(([x, y]) => x === m.x && y === m.y), `level ${i + 1}: shape ${m.id} can reach ${m.x},${m.y}`).toBe(true);
+        move(s, m.id, m.x, m.y);
+      }
+      expect(s.over, `level ${i + 1}`).toBe(true);
     });
-  }, 60000);
+  });
   it('get harder as they go', () => {
     const mean = (a: number, b: number) => pack.slice(a - 1, b).reduce((n, l) => n + l[5], 0) / (b - a + 1);
     expect(mean(1, 20)).toBeLessThan(mean(21, 50));
     expect(mean(21, 50)).toBeLessThan(mean(51, 80));
     expect(mean(51, 80)).toBeLessThan(mean(81, 100));
+    if (LEVEL_COUNT >= 1000) expect(mean(101, 300)).toBeLessThan(mean(800, 1000));
+    if (LEVEL_COUNT >= 3000) expect(mean(800, 1000)).toBeLessThan(mean(2800, 3000));
+  });
+  it('bring in one-way shapes at 21, and keep them in the mix', () => {
     expect(ONE_WAY_FROM).toBe(21);
-    // …and once they've arrived, most levels have some.
+    expect(pack.slice(0, 20).some((l) => l[4].some((p) => p[4]))).toBe(false);
     const later = pack.slice(20);
     expect(later.filter((l) => l[4].some((p) => p[4])).length).toBeGreaterThan(later.length * 0.8);
   });
   it('carry on past the last one, mirrored, still solvable', () => {
-    for (const level of [LEVEL_COUNT + 1, LEVEL_COUNT + 31]) {
-      const s = newGame(level);
-      expect(solve(s, 300000)?.shifts).toBe(s.par - s.pieces.length);
+    for (const n of [LEVEL_COUNT + 1, LEVEL_COUNT + 31]) {
+      const { index, mirrored } = source(n);
+      const s = fromData(n, pack[index], mirrored);
+      expect(mirrored).toBe(n === LEVEL_COUNT + 1);
+      expect(solve(s, 400000)?.shifts).toBe(s.par - s.pieces.length);
+    }
+  });
+  it('are fetched a chunk at a time, only when needed', async () => {
+    const fetched: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      const name = url.split('/').pop()!.split('?')[0];
+      fetched.push(name);
+      return { ok: true, json: async () => CHUNKS[`./levels/${name}`] };
+    });
+    try {
+      expect((await loadLevel(7)).pieces).toEqual(level(7).pieces);
+      expect(await loadLevel(42)).toEqual(level(42));
+      expect(fetched).toEqual(['00.json']);
+      if (LEVEL_COUNT > 100) {
+        await loadLevel(150);
+        expect(fetched).toEqual(['00.json', '01.json']);
+      }
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });
@@ -127,7 +166,7 @@ describe('play', () => {
     expect([s.pieces[0].out, s.pieces[0].x, s.pieces[0].y, s.moves]).toEqual([false, 1, 1, 1]);
   });
   it('three stars at par, fewer over it', () => {
-    const s = newGame(10);
+    const s = level(10);
     s.moves = s.par;
     expect(stars(s)).toBe(3);
     s.moves = s.par + 2;
@@ -136,11 +175,11 @@ describe('play', () => {
     expect(stars(s)).toBe(1);
   });
   it('following the hints clears a level in par, and still clears it after a mess', () => {
-    for (const level of [3, 12, 40, 75]) {
-      const s = newGame(level);
-      expect(playHints(s), `level ${level}`).toBe(true);
-      expect(s.moves, `level ${level}`).toBe(s.par);
-      const m = newGame(level);
+    for (const n of [3, 12, 40, 75, ...(LEVEL_COUNT >= 1000 ? [400, 900] : [])]) {
+      const s = level(n);
+      expect(playHints(s), `level ${n}`).toBe(true);
+      expect(s.moves, `level ${n}`).toBe(s.par);
+      const m = level(n);
       for (let i = 0; i < 20; i++) {
         const p = m.pieces[(i * 7) % m.pieces.length];
         if (p.out) continue;
@@ -148,7 +187,7 @@ describe('play', () => {
         const [x, y] = spots[(i * 13) % spots.length];
         move(m, p.id, x, y);
       }
-      expect(playHints(m), `messed level ${level}`).toBe(true);
+      expect(playHints(m), `messed level ${n}`).toBe(true);
     }
   });
 });
