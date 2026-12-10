@@ -3283,7 +3283,8 @@ button.ls-lineup-who {
 
 .pool-root,
 .burrow-root,
-.escape-root {
+.escape-root,
+.dance-root {
   overflow: hidden;
   touch-action: none;
   user-select: none;
@@ -3291,7 +3292,8 @@ button.ls-lineup-who {
 }
 .pool-root canvas,
 .burrow-root canvas,
-.escape-root canvas {
+.escape-root canvas,
+.dance-root canvas {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -3403,6 +3405,81 @@ button.ls-lineup-who {
 .mini-clod[data-k='c'] {
   border-radius: 4px 4px 12px 4px;
   background: #b8405e;
+}
+
+/* ───────────────────────── bunny hop ───────────────────────── */
+
+/* Start-screen tile art: the four arrows on a dark dance floor. */
+.tile-art.dance-art {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(180deg, #141a33, #2a1f47);
+}
+.mini-arrow {
+  color: #ff5d8f;
+  font: 800 19px/1 system-ui, sans-serif;
+}
+.mini-arrow[data-k='b'] {
+  color: #3db2ff;
+  translate: 0 5px;
+}
+.mini-arrow[data-k='c'] {
+  color: #58d66a;
+  translate: 0 -5px;
+}
+.mini-arrow[data-k='d'] {
+  color: #ffc93c;
+}
+/* Before the music: what's playing and the Start button, on a card over the lanes. */
+.dance-panel {
+  position: absolute;
+  left: 50%;
+  top: 42%;
+  z-index: 20;
+  translate: -50% -50%;
+  display: grid;
+  gap: 6px;
+  justify-items: center;
+  width: min(320px, calc(100% - 32px));
+  padding: 18px 18px 12px;
+  border-radius: 18px;
+  background: var(--sheet-bg, #f4ead2);
+  color: var(--sheet-ink, #2b2117);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  text-align: center;
+}
+.dance-panel[hidden] {
+  display: none;
+}
+.dance-tune {
+  max-width: 100%;
+  overflow: hidden;
+  font: 700 19px var(--display);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dance-panel p {
+  margin: 0 0 8px;
+  font-size: 14px;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+.dance-panel .btn.primary {
+  min-width: 160px;
+}
+.dance-panel .link-btn {
+  min-height: 36px;
+  color: var(--sheet-muted);
+}
+.dance-panel small {
+  font-size: 11.5px;
+  opacity: 0.6;
+}
+/* The Hint Bunny sits this one out: it would be in the way of the thumbs. */
+#board:has(> .dance-root:not([hidden])) .bunny {
+  display: none;
 }
 
 /* ───────────────────────── shape escape ───────────────────────── */

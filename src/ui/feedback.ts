@@ -94,6 +94,12 @@ function ready(): AudioContext | null {
   return ctx && ctx.state === 'running' ? ctx : null;
 }
 
+/** The running sound engine, for a game that plays music of its own against the engine's clock. */
+export function audioEngine() {
+  const a = ready();
+  return a && out && bright && noise ? { ctx: a, out, bright, noise } : null;
+}
+
 function noiseSource(a: AudioContext) {
   const src = a.createBufferSource();
   src.buffer = noise;

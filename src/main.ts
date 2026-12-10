@@ -11,6 +11,8 @@ import { BurrowGame } from './games/burrow/BurrowGame';
 import type { Length } from './games/burrow/rules';
 import { EscapeGame } from './games/escape/EscapeGame';
 import { warmAll } from './games/escape/rules';
+import { DanceGame } from './games/dance/DanceGame';
+import type { Level as DanceLevel } from './games/dance/chart';
 import type { Variant } from './games/pool/rules';
 import type { SuitCount } from './games/spider/rules';
 import { MOVE_MS, courtUrl } from './ui/cardLayer';
@@ -157,7 +159,7 @@ for (const type of ['gesturestart', 'gesturechange', 'dblclick']) {
 
 // ───────── games ─────────
 
-type AnyGame = SpiderGame | HeartsGame | SpiteGame | FreeCellGame | LandscaperGame | PoolGame | BurrowGame | EscapeGame;
+type AnyGame = SpiderGame | HeartsGame | SpiteGame | FreeCellGame | LandscaperGame | PoolGame | BurrowGame | EscapeGame | DanceGame;
 type GameOf<T extends GameId> = T extends 'spider'
   ? SpiderGame
   : T extends 'hearts'
@@ -172,7 +174,9 @@ type GameOf<T extends GameId> = T extends 'spider'
             ? BurrowGame
             : T extends 'escape'
               ? EscapeGame
-              : LandscaperGame;
+              : T extends 'dance'
+                ? DanceGame
+                : LandscaperGame;
 const LAST_KEY = 'ninnies.lastGame';
 
 const bunny = new Bunny(board);
@@ -250,7 +254,9 @@ function getGame(id: GameId): AnyGame {
                   ? new BurrowGame(layer, hooks)
                   : id === 'escape'
                     ? new EscapeGame(layer, hooks)
-                    : new LandscaperGame(layer, hooks);
+                    : id === 'dance'
+                      ? new DanceGame(layer, hooks)
+                      : new LandscaperGame(layer, hooks);
     games[id] = g;
   }
   return g;
@@ -371,6 +377,7 @@ function savedSummary(id: GameId): string | null {
   if (id === 'pool') return PoolGame.saved();
   if (id === 'burrow') return BurrowGame.saved();
   if (id === 'escape') return EscapeGame.saved();
+  if (id === 'dance') return DanceGame.saved();
   if (id === 'freecell') {
     const f = FreeCellGame.saved();
     return f ? t('freecell.status', { moves: tn('moves', f.moves), time: fmtTime(f.ms) }) : null;
@@ -495,6 +502,16 @@ $('#escape-play').addEventListener('click', () =>
     g.newGame();
     g.unpause();
   }),
+);
+home.querySelectorAll<HTMLElement>('[data-dance]').forEach((btn) =>
+  btn.addEventListener('click', () =>
+    setup('dance', '', () => {
+      const g = switchTo('dance');
+      hideHome();
+      g.newGame(btn.dataset.dance as DanceLevel);
+      g.unpause();
+    }),
+  ),
 );
 $('#freecell-play').addEventListener('click', () =>
   setup('freecell', t('freecell.setupLine'), () => {
