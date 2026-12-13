@@ -1,3 +1,4 @@
+import type { Seat as PlayerSeat } from '../../net/room';
 import { mulberry32, shuffle } from '../../core/cards';
 import { DIRS, INN_KINDS, KIND, KINDS, LAKE, RIVER_KINDS, SPRING, START, type TileKind, edgeAt, facingHalf } from './tiles';
 
@@ -53,6 +54,8 @@ export interface LandscaperOptions {
   bigBoy?: boolean;
   /** Each opponent's playstyle and level (0 easy, 1 medium, 2 hard), in seat order. */
   lineup?: { style: string; level: number }[];
+  /** Who plays each seat, you first (games from before there were seats: you, then the computer). */
+  seats?: PlayerSeat[];
 }
 
 export interface LandscaperState {
@@ -74,6 +77,8 @@ export interface LandscaperState {
   over: boolean;
   /** Which way the last river tile bent (0 straight on, 1 right, 3 left), so it never doubles back on itself. */
   riverBend?: number;
+  /** The online room the game is played in (host only), to reopen after a reload. */
+  room?: string;
 }
 
 export const FOLLOWERS = 7;

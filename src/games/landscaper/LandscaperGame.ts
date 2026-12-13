@@ -2,6 +2,8 @@ import { randomSeed } from '../../core/cards';
 import { type GameHooks, type HudStat, store } from '../../core/game';
 import { TableGame } from '../../core/tableGame';
 import { type Key, t } from '../../i18n';
+import { GuestLobby, Lobby } from '../../net/lobby';
+import { type GuestRoom, HostRoom, type RoomMsg, type Seat as PlayerSeat, local, showCode } from '../../net/room';
 import { haptic, sfx, unlockAudio } from '../../ui/feedback';
 import { settings, updateSettings } from '../../ui/settings';
 import { ADVISOR, LEVELS, STYLES, type Seat, type Style, seatOf, skillOf, styleOf } from './ai';
@@ -24,11 +26,14 @@ interface Lift {
 const clockwise = (deg: number, r: number) => deg + ((((r * 90 - deg) % 360) + 360) % 360);
 
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+const esc = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /** Each opponent shows as the emoji of its playstyle (players' colours tell two alike apart). */
 const STYLE_EMOJI: Record<Style['id'], string> = { builder: '🧱', saboteur: '😈', longGame: '🌾', opportunist: '💰' };
 
 const SAVE_KEY = 'ninnies.landscaper.save.v1';
+/** A guest's game in memory (its room code), so the start screen can offer to go back to it. */
+let liveGuest: string | null = null;
 /** Tile size on screen at zoom 1. */
 const TILE = 84;
 /** How long the board takes to glide to a tile that's off screen (as .ls-world.gliding). */
@@ -69,6 +74,17 @@ export class LandscaperGame extends TableGame<LandscaperState> {
   private flyFrom: { x: number; y: number } | null = null;
   private followersEl!: HTMLElement;
   private liftEl!: HTMLElement;
+  /** Who's playing, before the first tile. */
+  private lobby: Lobby | null = null;
+  /** Hosting: the room guests play in (none for a game on this phone only). */
+  private room: HostRoom | null = null;
+  /** Guesting: the room, and the lobby shown until the host starts. */
+  private guest: GuestRoom | null = null;
+  private guestLobby: GuestLobby | null = null;
+  /** A guest's move is on its way to the host. */
+  private sent = false;
+  /** Whose turn was last announced, so a turn passing between players on this phone gets a word. */
+  private announced = -1;
 
   constructor(root: HTMLElement, hooks: GameHooks) {
     super(root, hooks, SAVE_KEY);
@@ -98,6 +114,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
   }
 
   static saved(): string | null {
+    if (liveGuest) return t('lobby.guestStatus', { code: showCode(liveGuest) });
     const s = store.get<LandscaperState>(SAVE_KEY);
     if (!s || s.over) return null;
     return t('landscaper.saved', { pts: s.scores[0], n: s.pile.length + 1 });
@@ -105,18 +122,53 @@ export class LandscaperGame extends TableGame<LandscaperState> {
 
   // ───────────────────────── controller ─────────────────────────
 
-  /** A new game; opponents as given, else as last time (or two picked at random). */
-  newGame(lineup?: Seat[], seed = randomSeed()) {
+  get active() {
+    return Boolean(this.state) || Boolean(this.guest);
+  }
+
+  /**
+   * A new game opens on who's playing: you, then the others, each a computer player (tap to
+   * change its playstyle or level), a friend taking turns on this phone, or someone on their own
+   * phone. The table behind shows the game as it will start.
+   */
+  newGame(seed = randomSeed()) {
+    this.leaveGuest();
     this.stopCascade();
     this.cancelAll();
-    const seats = lineup ?? (settings.landscaperLineup as Seat[] | null) ?? this.addSeat(this.addSeat([]));
+    this.lobby?.close();
+    // Keep the room open between games, with the people in it.
+    const keep = this.room;
+    this.room = null;
+    if (keep) keep.started = false;
+    const saved = settings.landscaperLineup as Seat[] | null;
+    const seats: PlayerSeat[] = keep?.seats ?? [{ kind: 'me', name: '' }, ...(saved ?? this.addSeat(this.addSeat([]))).map((x) => this.aiSeat(x))];
     this.state = this.fresh(seed, seats);
     this.stage = { at: 'lay', ghost: null };
     this.view = { x: 0, y: 0, zoom: 1 };
-    this.save();
     this.render(false);
     this.hooks.event?.('start');
-    this.showLineup();
+    this.lobby = new Lobby(this.root, {
+      game: 'landscaper',
+      title: t('landscaper.lineup'),
+      max: 4,
+      seats,
+      room: keep,
+      newAi: (list) => this.aiSeat(this.addSeat(list.filter((x) => x.kind === 'ai').map((x) => ({ style: x.style as Style['id'], level: x.level ?? 1 }))).pop()!),
+      aiText: (x) => ({ name: `${STYLE_EMOJI[x.style as Style['id']] ?? '🧱'} ${capital(t(`landscaper.style.${x.style}` as Key))}`, about: t(`landscaper.about.${x.style}` as Key) }),
+      nextStyle: (x) => ({ ...x, style: STYLES[(STYLES.findIndex((y) => y.id === x.style) + 1) % STYLES.length].id }),
+      pawn: (i) => followerSvg(i, 'city'),
+      tip: t('landscaper.lineupTip'),
+      onChange: (list) => {
+        this.state = this.fresh(seed, list);
+        this.render(false);
+        this.emitHud();
+      },
+      onStart: (list, room) => this.start(seed, list, room),
+    });
+  }
+
+  private aiSeat(x: Seat): PlayerSeat {
+    return { kind: 'ai', name: '', style: x.style, level: x.level };
   }
 
   /** One more opponent, playing a style nobody else at the table does, at a random level. */
@@ -126,83 +178,48 @@ export class LandscaperGame extends TableGame<LandscaperState> {
     return [...seats, { style: pick.id, level: Math.floor(Math.random() * LEVELS.length) }];
   }
 
-  private fresh(seed: number, lineup: Seat[]) {
-    return newGame(seed, { players: lineup.length + 1, farmers: settings.landscaperFarmers, river: settings.landscaperRiver, inns: settings.landscaperInns, bigBoy: settings.landscaperBigBoy, lineup });
+  private fresh(seed: number, seats: PlayerSeat[]) {
+    // Computer players' styles and levels by seat (people's seats hold a stand-in, never used).
+    const lineup = seats.slice(1).map((x) => ({ style: x.style ?? 'builder', level: x.level ?? 1 }));
+    return newGame(seed, { players: seats.length, farmers: settings.landscaperFarmers, river: settings.landscaperRiver, inns: settings.landscaperInns, bigBoy: settings.landscaperBigBoy, lineup, seats });
   }
 
-  /**
-   * A new game opens on who's playing: you, then each opponent, whose playstyle and level you can
-   * change (tap them) and who you can add or send away, before the first tile is laid.
-   */
-  private lineup: HTMLElement | null = null;
-  private showLineup() {
-    this.lineup?.remove();
-    const el = this.el('ls-lineup');
-    this.lineup = el;
-    this.drawLineup(true);
-    el.addEventListener('pointerdown', (e) => e.stopPropagation());
-    el.addEventListener('click', (e) => {
-      const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
-      if (!b) return;
-      const seats = [...(this.state.options.lineup as Seat[])];
-      const p = Number(b.dataset.seat) - 1;
-      const act = b.dataset.act;
-      if (act === 'go') return this.closeLineup();
-      if (act === 'style') seats[p] = { ...seats[p], style: STYLES[(STYLES.findIndex((x) => x.id === seats[p].style) + 1) % STYLES.length].id };
-      if (act === 'level') seats[p] = { ...seats[p], level: (seats[p].level + 1) % LEVELS.length };
-      if (act === 'remove' && seats.length > 1) seats.splice(p, 1);
-      if (act === 'add' && seats.length < 3) seats.splice(0, seats.length, ...this.addSeat(seats));
-      sfx.ui();
-      this.state = this.fresh(this.state.seed, seats);
-      this.save();
-      this.render(false);
-      this.drawLineup(false);
-    });
-  }
-
-  private drawLineup(first: boolean) {
-    const el = this.lineup;
-    if (!el) return;
-    const s = this.state;
-    const n = s.scores.length;
-    const row = (p: number) => {
-      const pawn = `<span class="ls-lineup-pawn">${followerSvg(p, 'city')}</span>`;
-      if (!p) return `<li style="--i:0">${pawn}<span class="ls-lineup-who"><b>🙂 ${t('you')}</b><small>${t('landscaper.youFirst')}</small></span></li>`;
-      const seat = seatOf(s, p);
-      const level = t((['level.easy', 'level.medium', 'level.hard'] as const)[seat.level]);
-      return `<li style="--i:${p}">${pawn}<button type="button" class="ls-lineup-who" data-act="style" data-seat="${p}"><b>${this.icon(p)} ${capital(t(`landscaper.style.${seat.style}` as Key))}</b><small>${t(`landscaper.about.${seat.style}` as Key)}</small></button>
-        <button type="button" class="ls-lineup-level" data-act="level" data-seat="${p}">${level}</button>${n > 2 ? `<button type="button" class="ls-lineup-remove" data-act="remove" data-seat="${p}" aria-label="${t('landscaper.removeOpponent')}">×</button>` : ''}</li>`;
-    };
-    el.classList.toggle('still', !first);
-    el.innerHTML = `<div class="ls-lineup-card"><h2>${t('landscaper.lineup')}</h2><ol>${s.scores.map((_, p) => row(p)).join('')}</ol>
-      ${n < 4 ? `<button type="button" class="ls-lineup-add" data-act="add" style="--i:${n}">+ ${t('landscaper.addOpponent')}</button>` : ''}
-      <p class="ls-lineup-tip" style="--i:${n}">${t('landscaper.lineupTip')}</p>
-      <button type="button" class="btn primary" data-act="go" style="--i:${n + 1}">${t('landscaper.lineupGo')}</button></div>`;
-  }
-
-  /** Off we go: remember these opponents for next time, then your first tile. */
-  private closeLineup() {
-    const el = this.lineup;
-    if (!el) return;
-    this.lineup = null;
-    el.classList.remove('still');
-    updateSettings({ landscaperLineup: this.state.options.lineup ?? null });
-    // Draw your first tile properly, now that the table's yours.
+  /** Off we go: remember the computer players for next time, then the first tile. */
+  private start(seed: number, seats: PlayerSeat[], room: HostRoom | null) {
+    this.lobby = null;
+    this.state = this.fresh(seed, seats);
+    this.announced = -1;
+    updateSettings({ landscaperLineup: seats.filter((x) => x.kind === 'ai').map((x) => ({ style: x.style!, level: x.level ?? 1 })) });
+    if (room) {
+      this.room = room;
+      this.state.room = room.code;
+      room.started = true;
+      room.onAct = (p, a) => this.fromGuest(p, a);
+    }
+    this.save();
+    this.publish();
+    // Draw the first tile properly, now that the table's ready.
     this.drawnKey = '';
-    el.classList.add('leaving');
-    el.addEventListener('animationend', () => el.remove(), { once: true });
     this.after('next', 300, () => this.step());
   }
 
+  /** Tell the guests how things stand. */
+  private publish() {
+    if (!this.room) return;
+    this.room.state = this.state;
+    this.room.publish();
+  }
+
   restart() {
-    this.newGame(this.state.options.lineup as Seat[] | undefined, this.state.seed);
+    if (!this.guest) this.newGame(this.state.seed);
   }
 
   again() {
-    this.newGame(this.state.options.lineup as Seat[] | undefined);
+    if (!this.guest) this.newGame();
   }
 
   status() {
+    if (this.guest) return t('lobby.guestStatus', { code: showCode(this.guest.code) });
     return t('landscaper.saved', { pts: this.state.scores[0], n: this.state.pile.length + 1 });
   }
 
@@ -224,10 +241,11 @@ export class LandscaperGame extends TableGame<LandscaperState> {
 
   hint() {
     const s = this.state;
-    if (!s || s.over || s.turn !== 0 || this.thinking) return;
+    if (!s || s.over || !this.myTurn() || this.thinking) return;
     const at = s.tiles.length;
+    const who = s.turn;
     think(s, ADVISOR).then((m) => {
-      if (this.state === s && s.tiles.length === at && s.turn === 0 && !this.paused) this.showHint(m);
+      if (this.state === s && s.tiles.length === at && s.turn === who && !this.paused) this.showHint(m);
     });
   }
 
@@ -248,8 +266,144 @@ export class LandscaperGame extends TableGame<LandscaperState> {
   }
 
   protected onResume() {
+    const s = this.state;
     this.stage = { at: 'lay', ghost: null };
     this.view = { x: 0, y: 0, zoom: 1 };
+    this.announced = -1;
+    // Reopen the room under the same code: guests still on the page find their way back.
+    if (s.room && s.options.seats?.some((x) => x.kind === 'online')) {
+      this.room = new HostRoom('landscaper', s.options.seats, s.room);
+      this.room.started = true;
+      this.room.onAct = (p, a) => this.fromGuest(p, a);
+      this.publish();
+    }
+  }
+
+  protected save() {
+    if (!this.guest) super.save();
+  }
+
+  protected clearSave() {
+    if (!this.guest) super.clearSave();
+  }
+
+  // ───────────────────────── who plays where ─────────────────────────
+
+  private kind(p: number) {
+    return this.state.options.seats?.[p]?.kind ?? (p ? 'ai' : 'me');
+  }
+
+  private isAi(p: number) {
+    return this.kind(p) === 'ai';
+  }
+
+  /** Whether this phone plays seat p (for a guest, theirs; for the host, its own players). */
+  private mine(p: number) {
+    if (this.guest) return this.guest.last?.you === p;
+    return local({ kind: this.kind(p), name: '' });
+  }
+
+  private myTurn() {
+    const s = this.state;
+    return Boolean(s) && !s.over && this.mine(s.turn) && !this.sent;
+  }
+
+  /** Players on this phone. */
+  private here() {
+    return this.guest ? 1 : (this.state.options.seats ?? [{ kind: 'me' }]).filter((x) => local(x as PlayerSeat)).length;
+  }
+
+  /** A person's name: "You" when you're the only one on this phone. */
+  private person(p: number) {
+    if (this.mine(p) && this.here() <= 1) return t('you');
+    return esc(this.state.options.seats?.[p]?.name || t('lobby.host'));
+  }
+
+  // ───────────────────────── joining someone else's game ─────────────────────────
+
+  /** Play in someone else's room: show their lobby, then their game as it goes. */
+  join(room: GuestRoom, onLeave: () => void) {
+    this.lobby?.close();
+    this.lobby = null;
+    this.room?.close();
+    this.room = null;
+    this.cancelAll();
+    this.leaveGuest();
+    this.guest = room;
+    liveGuest = room.code;
+    this.state = undefined as unknown as LandscaperState;
+    this.showGuestLobby(onLeave);
+    room.onRoom = (m) => this.fromHost(m, onLeave);
+    room.onLine = (up) => !up && this.state && this.hooks.toast(t('lobby.reconnecting'));
+  }
+
+  private showGuestLobby(onLeave: () => void) {
+    this.guestLobby = new GuestLobby(
+      this.root,
+      this.guest!,
+      (i) => followerSvg(i, 'city'),
+      (x) => ({ name: `${STYLE_EMOJI[x.style as Style['id']] ?? '🧱'} ${capital(t(`landscaper.style.${x.style}` as Key))}`, about: t(`landscaper.about.${x.style}` as Key) }),
+      () => {
+        this.leaveGuest();
+        onLeave();
+      },
+    );
+  }
+
+  private fromHost(m: RoomMsg, onLeave: () => void) {
+    if (m.game !== 'landscaper') return;
+    if (!m.started || !m.state) {
+      if (!this.guestLobby) this.showGuestLobby(onLeave);
+      this.guestLobby!.draw(m);
+      return;
+    }
+    const before = this.state;
+    this.state = m.state as LandscaperState;
+    this.sent = false;
+    if (this.guestLobby) {
+      this.guestLobby.close();
+      this.guestLobby = null;
+      this.stage = { at: 'lay', ghost: null };
+      this.view = { x: 0, y: 0, zoom: 1 };
+      this.drawnKey = '';
+      this.hooks.event?.('start');
+    }
+    if (before && this.state.tiles.length > before.tiles.length) {
+      const last = this.state.tiles[this.state.tiles.length - 1];
+      this.played(before.turn, last.x, last.y, Boolean(before.tiles.length < this.state.tiles.length && this.state.followers[before.turn] < before.followers[before.turn]));
+    }
+    if (this.paused) return;
+    if (this.state.over && !before?.over) return this.step();
+    this.emitHud();
+    this.render();
+    this.announce();
+  }
+
+  private leaveGuest() {
+    liveGuest = null;
+    this.guest?.close();
+    this.guest = null;
+    this.guestLobby?.close();
+    this.guestLobby = null;
+    this.sent = false;
+  }
+
+  /** A guest's player laid their tile: check it fits, then play it. */
+  private fromGuest(p: number, a: unknown) {
+    const s = this.state;
+    const m = (a as { m?: Move })?.m;
+    if (!s || s.over || p !== s.turn || !m || !s.current || this.lobby) return;
+    if (!placements(s, s.current).some((q) => q.x === m.x && q.y === m.y && q.r === m.r)) return;
+    if (m.f && !followerSpots(this.laid(m.x, m.y, m.r)).some((q) => q.part === m.f!.part && q.i === m.f!.i)) return;
+    this.commit({ x: m.x, y: m.y, r: m.r, f: m.f ? { part: m.f.part, i: m.f.i, big: Boolean(m.f.big) } : undefined });
+  }
+
+  /** A turn passing between players on this phone: say whose it is. */
+  private announce() {
+    const s = this.state;
+    if (!s || s.over || s.turn === this.announced) return;
+    this.announced = s.turn;
+    if (this.here() > 1 && this.mine(s.turn)) this.hooks.toast(t('lobby.turnOf', { name: this.person(s.turn) }));
   }
 
   protected settle() {
@@ -282,7 +436,8 @@ export class LandscaperGame extends TableGame<LandscaperState> {
     this.emitHud();
     if (s.over) return this.finish();
     this.render();
-    if (s.turn === 0) return;
+    this.announce();
+    if (this.guest || !this.isAi(s.turn)) return;
     this.thinking = true;
     // Thinking starts straight away, in a worker; the move shows once the usual pause is up.
     const started = performance.now();
@@ -324,24 +479,37 @@ export class LandscaperGame extends TableGame<LandscaperState> {
     return { x: w.x * TILE, y: w.y * TILE };
   }
 
-  /** Play a move (anyone's), show what it scored, and carry on. */
+  /** Play a move (anyone's), show what it scored, and carry on. A guest's goes to the host instead. */
   private commit(m: Move) {
     const s = this.state;
+    if (this.guest) {
+      this.sent = true;
+      this.guest.act({ m });
+      this.render();
+      return;
+    }
     const who = s.turn;
     play(s, m);
-    if (s.scored.some((x) => !x.final)) window.setTimeout(() => sfx.complete(), 250);
+    this.save();
+    this.publish();
+    this.played(who, m.x, m.y, Boolean(m.f));
+    this.after('next', s.scored.length ? 1000 : 450, () => this.step());
+  }
+
+  /** A tile just laid by `who` at x, y (on any phone): sounds, scores, and the table. */
+  private played(who: number, x: number, y: number, follower: boolean) {
+    const s = this.state;
+    if (s.scored.some((sc) => !sc.final)) window.setTimeout(() => sfx.complete(), 250);
     this.stage = { at: 'lay', ghost: null };
     sfx.drop();
     haptic(8);
-    this.save();
     this.render();
-    // Keep an opponent's tile in view.
-    if (who !== 0) this.reveal(m.x, m.y);
-    for (const sc of s.scored.filter((x) => !x.final)) this.popScore(sc.tiles, sc.points, sc.players);
-    if (s.scored.some((x) => !x.final && x.players.includes(0))) {
+    // Keep someone else's tile in view.
+    if (!this.mine(who)) this.reveal(x, y);
+    for (const sc of s.scored.filter((sc) => !sc.final)) this.popScore(sc.tiles, sc.points, sc.players);
+    if (s.scored.some((sc) => !sc.final && sc.players.some((p) => this.mine(p)))) {
       this.hooks.event?.('complete', 0.5);
-    } else if (who === 0) this.hooks.event?.(m.f ? 'suit' : 'move', 0.5);
-    this.after('next', s.scored.length ? 1000 : 450, () => this.step());
+    } else if (this.mine(who)) this.hooks.event?.(follower ? 'suit' : 'move', 0.5);
   }
 
   /** Scores shown while the final scoring counts up (null otherwise). */
@@ -410,7 +578,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
 
   /** A player by name for the tally: "🙂 You" or e.g. "🧱 the Builder". */
   private name(p: number) {
-    return p ? this.who(p) : `🙂 ${t('you')}`;
+    return this.who(p);
   }
 
   /** A big word or two across the middle of the board for a moment. */
@@ -437,27 +605,35 @@ export class LandscaperGame extends TableGame<LandscaperState> {
   private showResult() {
     const s = this.state;
     const best = leaders(s);
-    const youWon = best.includes(0);
+    const youWon = best.some((p) => this.mine(p));
     if (youWon) sfx.win();
     this.hooks.event?.(youWon ? 'win' : 'stuck');
     this.after('result', 900, () =>
       this.hooks.finished({
-        title: youWon ? t('win.won') : t('landscaper.wins', { who: this.who(best[0]) }),
+        title: youWon && this.here() <= 1 ? t('win.won') : t('landscaper.wins', { who: this.who(best[0]) }),
         line: t('landscaper.resultLine', { n: s.tiles.length }),
-        stats: s.scores.map((n, p) => ({ label: p ? this.icon(p) : t('you'), value: String(n) })),
+        stats: s.scores.map((n, p) => ({ label: this.label(p), value: String(n) })),
         celebrate: youWon,
+        again: this.guest ? undefined : t('landscaper.lineupGo'),
       }),
     );
   }
 
-  /** An opponent's icon: its playstyle's emoji. */
+  /** A player's icon: a computer player's playstyle emoji, or a person's face (or phone, online). */
   private icon(p: number) {
+    if (!this.isAi(p)) return this.kind(p) === 'online' ? '📱' : '🙂';
     return STYLE_EMOJI[seatOf(this.state, p).style];
   }
 
-  /** An opponent by name: icon and playstyle, e.g. "🧱 the Builder". */
+  /** A player by name: icon and playstyle (e.g. "🧱 the Builder"), or a person's name. */
   private who(p: number) {
+    if (!this.isAi(p)) return `${this.icon(p)} ${this.person(p)}`;
     return `${this.icon(p)} ${t(`landscaper.style.${seatOf(this.state, p).style}` as Key)}`;
+  }
+
+  /** A player under their score: the playstyle emoji, or a person's name. */
+  private label(p: number) {
+    return this.isAi(p) ? this.icon(p) : this.person(p);
   }
 
   protected emitHud() {
@@ -468,7 +644,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
       `<span class="ls-men"><span class="ls-man">${followerSvg(p, 'city')}</span>×${s.followers[p]}${s.big?.[p] ? `<span class="ls-man big" title="${t('landscaper.bigBoy')}">${followerSvg(p, 'city', true)}</span>` : ''}</span>`;
     const stats: HudStat[] = (this.counting ?? s.scores).map((n, p) => ({
       top: men(p),
-      label: p ? this.icon(p) : t('you'),
+      label: this.label(p),
       value: String(n),
       hot: this.counting ? this.countingWho === p : !s.over && s.turn === p,
     }));
@@ -479,7 +655,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
 
   private legal() {
     const s = this.state;
-    return s.current && !s.over && s.turn === 0 && !this.thinking ? placements(s, s.current) : [];
+    return s.current && this.myTurn() && !this.thinking ? placements(s, s.current) : [];
   }
 
   /** Tapped a board square: put the tile there (or turn it, if it's already there). */
@@ -535,7 +711,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
       return this.render();
     }
     if (act === 'big' && st.at === 'follow' && st.pick) {
-      if (this.state.followers[0] <= 0) return;
+      if (this.state.followers[this.state.turn] <= 0) return;
       this.stage = { ...st, pick: { ...st.pick, big: !st.pick.big } };
       sfx.pick();
       return this.render();
@@ -595,7 +771,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
     const st = this.stage;
     if (spot && st.at === 'follow') {
       // With no ordinary followers left, it can only be the big boy.
-      const pick = { part: spot.dataset.part as Part, i: Number(spot.dataset.i), big: this.state.followers[0] <= 0 };
+      const pick = { part: spot.dataset.part as Part, i: Number(spot.dataset.i), big: this.state.followers[this.state.turn] <= 0 };
       this.stage = { ...st, pick: st.pick && st.pick.part === pick.part && st.pick.i === pick.i ? null : pick };
       sfx.pick();
       haptic(5);
@@ -776,7 +952,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
     // Marks (redrawn each time): where your tile fits, and where a follower could go.
     this.marksEl.innerHTML = '';
     const mark = (el: HTMLElement) => this.marksEl.appendChild(el);
-    const myTurn = s.turn === 0 && !s.over && !this.thinking && !!s.current;
+    const myTurn = this.myTurn() && !this.thinking && !!s.current;
     if (myTurn && st.at === 'lay') {
       const cells = new Map<string, { x: number; y: number }>();
       for (const p of this.legal()) cells.set(`${p.x},${p.y}`, p);
@@ -797,7 +973,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
         el.dataset.part = sp.part;
         el.dataset.i = String(sp.i);
         el.style.cssText = `left:${st.x * TILE + (fx / 100) * TILE}px;top:${st.y * TILE + (fy / 100) * TILE}px`;
-        el.innerHTML = on ? followerSvg(0, sp.part, st.pick?.big) : '';
+        el.innerHTML = on ? followerSvg(s.turn, sp.part, st.pick?.big) : '';
         el.classList.toggle('big', on && !!st.pick?.big);
         mark(el);
       }
@@ -894,7 +1070,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
     // What the panel shows depends on the moment (see .ls-panel[data-mode] in the CSS): your tile
     // while you hold it, just the buttons once it's on the board, a word while others play.
     // Set first: the tile pull below measures the tray, which only shows while you hold.
-    const mode = s.over ? (this.counting ? 'count' : 'over') : s.turn !== 0 ? 'wait' : st.at === 'lay' && !st.ghost ? 'hold' : 'act';
+    const mode = s.over ? (this.counting ? 'count' : 'over') : !this.myTurn() ? 'wait' : st.at === 'lay' && !st.ghost ? 'hold' : 'act';
     this.panel.dataset.mode = mode;
 
     // A new tile: pulled off the pile, flipping face up, then straight in the tray.
@@ -911,7 +1087,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
       card.querySelector('.ls-card-front')!.innerHTML = shown ? tileSvg(shown, this.look(shown)) : '';
       card.classList.remove('draw');
       // Your tile is a little ceremony: pulled up to the middle, turned over, then into your tray.
-      if (shown && s.turn === 0 && !this.lineup && !s.over) this.pullTile(shown);
+      if (shown && this.myTurn() && !this.lobby && !this.guestLobby) this.pullTile(shown);
       else if (shown) {
         void card.offsetWidth;
         card.classList.add('draw');
@@ -919,7 +1095,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
     }
     preview.classList.toggle('empty', !shown);
     // Turning your tile on the board turns it in the tray too (always clockwise).
-    const turned = s.turn === 0 ? (st.at === 'lay' ? (st.ghost?.r ?? 0) : st.r) : 0;
+    const turned = this.myTurn() ? (st.at === 'lay' ? (st.ghost?.r ?? 0) : st.r) : 0;
     this.trayDeg = clockwise(this.trayDeg, turned);
     preview.style.rotate = `${this.trayDeg}deg`;
     preview.style.setProperty('--deg', String(this.trayDeg));
@@ -932,16 +1108,16 @@ export class LandscaperGame extends TableGame<LandscaperState> {
     if (mode === 'count')
       body = `<p>${this.countingWho === null ? t('landscaper.finalTally') : `${this.name(this.countingWho)}${this.countingPart ? ` · ${t(`landscaper.count.${this.countingPart}` as Key)}` : ''}`}</p>
         <div class="ls-actions"><button type="button" class="btn" data-act="skip">${t('landscaper.skipCount')}</button></div>`;
-    else if (mode === 'wait') body = `<p>${t('landscaper.thinking', { who: this.who(s.turn) })}</p>`;
+    else if (mode === 'wait') body = `<p>${t(this.isAi(s.turn) ? 'landscaper.thinking' : 'landscaper.playing', { who: this.who(s.turn) })}</p>`;
     else if (mode === 'hold') body = tip('landscaper.pickSpot');
     else if (mode === 'act' && st.at === 'lay')
       body = `${tip('landscaper.turnOrPlace')}
         <div class="ls-actions"><button type="button" class="btn" data-act="rotate">↻ ${t('landscaper.rotate')}</button>
         <button type="button" class="btn primary" data-act="place">${t('landscaper.place')}</button></div>`;
     else if (mode === 'act' && st.at === 'follow')
-      body = `${tip(s.followers[0] || s.big?.[0] ? 'landscaper.pickFollower' : 'landscaper.noFollowers')}
+      body = `${tip(s.followers[s.turn] || s.big?.[s.turn] ? 'landscaper.pickFollower' : 'landscaper.noFollowers')}
         <div class="ls-actions"><button type="button" class="btn" data-act="back">${t('landscaper.back')}</button>${
-          st.pick && s.big?.[0] && s.followers[0] > 0
+          st.pick && s.big?.[s.turn] && s.followers[s.turn] > 0
             ? `<button type="button" class="btn ls-big${st.pick.big ? ' on' : ''}" data-act="big" aria-pressed="${!!st.pick.big}">${t('landscaper.bigBoy')}</button>`
             : ''
         }

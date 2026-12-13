@@ -152,7 +152,7 @@ export class QuizGame extends TableGame<QuizState> {
 
   /** A game on the table to continue: a hosted one saved here, or one joined (still in memory). */
   static saved(): string | null {
-    if (liveGuest) return t('quiz.guestStatus', { code: showCode(liveGuest) });
+    if (liveGuest) return t('lobby.guestStatus', { code: showCode(liveGuest) });
     const s = store.get<QuizState>(SAVE_KEY);
     if (!s || s.phase === 'over') return null;
     return QuizGame.describe(s);
@@ -223,6 +223,7 @@ export class QuizGame extends TableGame<QuizState> {
       onChange: (list) => {
         this.state = newGame(list, this.goal());
         this.render(false);
+        this.emitHud();
       },
       onStart: (list, room) => this.start(list, room),
     });
@@ -258,7 +259,7 @@ export class QuizGame extends TableGame<QuizState> {
   }
 
   status() {
-    if (this.guest) return t('quiz.guestStatus', { code: showCode(this.guest.code) });
+    if (this.guest) return t('lobby.guestStatus', { code: showCode(this.guest.code) });
     return QuizGame.describe(this.state);
   }
 
@@ -571,7 +572,7 @@ export class QuizGame extends TableGame<QuizState> {
     if (s.turn !== this.announced && s.phase === 'roll') {
       this.announced = s.turn;
       const here = s.seats.filter((x) => local(x)).length > 1;
-      if (here && this.mine(s.turn) && !this.guest) this.hooks.toast(t('quiz.yourTurnName', { name: esc(s.seats[s.turn].name) }));
+      if (here && this.mine(s.turn) && !this.guest) this.hooks.toast(t('lobby.turnOf', { name: esc(s.seats[s.turn].name) }));
     }
   }
 

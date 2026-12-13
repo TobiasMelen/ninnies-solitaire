@@ -556,7 +556,7 @@ onClose.set(dlgJoin, (v) => {
 /** Into someone else's room, by its code; false if the code isn't one. */
 function joinRoom(code: string, name: string) {
   const id = gameOfCode(code);
-  if (id !== 'quiz') return false;
+  if (id !== 'quiz' && id !== 'landscaper') return false;
   const g = switchTo(id);
   hideHome();
   g.join(new GuestRoom(code, name), () => go(showHome));
