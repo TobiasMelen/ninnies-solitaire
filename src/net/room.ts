@@ -10,9 +10,17 @@ import { Inbox, Outbox, get, knock, listen, offer } from './relay';
  *
  * While a room waits for players it's offered on a shared path per game (`lobbies/<game>`), so
  * start screens can list the open tables. Paths, under the room code:
- *   join          guests knock here: { id, name }
- *   g/<id>/<n>    host → guest: room snapshots (RoomMsg)
- *   h/<id>/<n>    guest → host: { t: 'act', a }, { t: 'name', name } or { t: 'seen', v }
+ *   join             guests knock here: { id, boot, name, line }
+ *   g/<id>/<line>    host → guest: room snapshots (RoomMsg)
+ *   h/<id>/<line>    guest → host: { n, t: 'act', a }, { n, t: 'name', name } or { t: 'seen', v }
+ *
+ * `line` is new each time a guest (re)connects, so nothing left over from a line that broke
+ * (a request still hanging) can get mixed into the new one.
+ *
+ * The relay can lose a message: one collected by a phone that's just gone to sleep is gone. So
+ * nothing counts on any one message. Snapshots are whole (the next one, or the next heartbeat,
+ * puts things right), and what a guest does is numbered and sent again until the host's
+ * snapshot confirms it (`got`); the host plays each number once.
  *
  * Keeping in step: a guest says which snapshot it has finished showing (its moves played out),
  * and again with every heartbeat. The host holds its next timed moment (a computer player's
@@ -43,6 +51,9 @@ export interface RoomMsg {
   seats: Seat[];
   /** Your seat, or null if there's no room for you (or you've been taken out). */
   you: number | null;
+  /** This run of the host's room (versions count from here), and the last of your messages it's had. */
+  b: string;
+  got: number;
   started: boolean;
   state: unknown;
 }
@@ -73,14 +84,26 @@ const cleanName = (name: unknown) => String(name ?? '').replace(/\s+/g, ' ').tri
 export const local = (seat: Seat | undefined) => seat?.kind === 'me' || seat?.kind === 'phone';
 
 /** How often the host repeats itself, so guests can tell the line is still open. */
-const HEARTBEAT = 8000;
+const HEARTBEAT = 5000;
 /** A guest that hears nothing for this long (or can't get a message through) knocks again. */
-const QUIET = 25000;
-const STUCK = 15000;
+const QUIET = 14000;
+const STUCK = 10000;
+/** A guest's knock that gets no answer in this long was lost: knock again. */
+const ANSWER = 6000;
+/** What a guest did, unconfirmed for this long, is sent again. */
+const RESEND = 3500;
 /** A listed table not heard of for this long has gone. */
 const LISTING_MS = 30000;
 /** The longest the host waits for guests to catch up with a snapshot. */
 const CATCH_UP = 6000;
+
+/** A guest knocking: who they are, this run of their page, their name, and the line to use. */
+interface Knock {
+  id?: unknown;
+  boot?: unknown;
+  name?: unknown;
+  line?: unknown;
+}
 
 interface Client {
   out: Outbox;
@@ -101,13 +124,17 @@ export class HostRoom {
   private clients = new Map<string, Client>();
   /** Guests the host took out: they can't come back to this table. */
   private gone = new Set<string>();
-  private stopJoins: () => void;
+  private stopJoins: () => void = () => {};
   private stopOffer: (() => void) | null = null;
   private beat: number;
   private v = 0;
   private publishedAt = 0;
   /** The last snapshot each guest has finished showing. */
   private seen = new Map<string, number>();
+  /** This run of the room, so guests can tell a reopened room's versions from the old ones. */
+  private boot = newCode().slice(0, 6);
+  /** Each guest's last message played (per run of their page, `boot`). */
+  private got = new Map<string, { boot: string; n: number }>();
 
   /**
    * Tables of a fixed size (Hearts' four, Spite & Malice's two) seat newcomers in a computer
@@ -122,10 +149,25 @@ export class HostRoom {
     readonly max: number,
     readonly code = newCode(),
   ) {
-    this.stopJoins = listen(`${code}/join`, (m) => this.join(m as { id?: unknown; name?: unknown }));
+    this.hear();
     this.beat = window.setInterval(() => this.send(), HEARTBEAT);
     this.list(true);
+    window.addEventListener('online', this.wake);
+    document.addEventListener('visibilitychange', this.wake);
   }
+
+  /** Listen for guests knocking (afresh: whatever was listening may have died while away). */
+  private hear() {
+    this.stopJoins();
+    this.stopJoins = listen(`${this.code}/join`, (m) => this.join(m as Knock));
+  }
+
+  /** Back in front, or back online: listen again, and tell everyone how things stand. */
+  private wake = () => {
+    if (document.hidden) return;
+    this.hear();
+    this.send();
+  };
 
   /** Offer the table on start screens (while it waits for players), or stop. */
   list(on: boolean) {
@@ -160,16 +202,20 @@ export class HostRoom {
     else this.seats.splice(seat, 1);
   }
 
-  private join(m: { id?: unknown; name?: unknown }) {
+  private join(m: Knock) {
     const id = typeof m.id === 'string' ? m.id.slice(0, 40) : '';
     if (!id) return;
+    const line = typeof m.line === 'string' ? `/${m.line.slice(0, 12)}` : '';
+    // A reloaded page numbers its messages from the start again.
+    const boot = String(m.boot ?? '');
+    if (this.got.get(id)?.boot !== boot) this.got.set(id, { boot, n: 0 });
     // Back again (or new): start both lines afresh.
     const old = this.clients.get(id);
     old?.out.close();
     old?.in.close();
     this.clients.set(id, {
-      out: new Outbox(`${this.code}/g/${id}`, true),
-      in: new Inbox(`${this.code}/h/${id}`, (msg) => this.heard(id, msg)),
+      out: new Outbox(`${this.code}/g/${id}${line}`, true),
+      in: new Inbox(`${this.code}/h/${id}${line}`, (msg) => this.heard(id, msg)),
     });
     const seat = this.seats.findIndex((s) => s.client === id);
     if (seat >= 0) {
@@ -188,9 +234,21 @@ export class HostRoom {
 
   private heard(id: string, msg: unknown) {
     const seat = this.seats.findIndex((s) => s.client === id);
-    const m = msg as { t?: string; a?: unknown; name?: unknown; v?: unknown };
+    const m = msg as { t?: string; a?: unknown; name?: unknown; v?: unknown; n?: unknown };
     if (m?.t === 'seen' && typeof m.v === 'number') this.seen.set(id, m.v);
-    if (seat < 0) return;
+    if (typeof m?.n === 'number') {
+      // Each numbered message once; a repeat (its confirmation lost) just gets confirmed again.
+      const got = this.got.get(id);
+      if (!got) return;
+      const fresh = m.n > got.n;
+      if (fresh) got.n = m.n;
+      if (fresh && seat >= 0) this.numbered(seat, m);
+      this.sendTo(id);
+      return;
+    }
+  }
+
+  private numbered(seat: number, m: { t?: string; a?: unknown; name?: unknown }) {
     if (m?.t === 'act') this.onAct?.(seat, m.a);
     if (m?.t === 'name' && !this.started && cleanName(m.name)) {
       this.seats[seat] = { ...this.seats[seat], name: cleanName(m.name) };
@@ -217,14 +275,20 @@ export class HostRoom {
   }
 
   private send() {
-    for (const [id, c] of this.clients) {
-      const you = this.seats.findIndex((s) => s.client === id);
-      const msg: RoomMsg = { t: 'room', v: this.v, game: this.game, code: this.code, seats: this.seats, you: you < 0 ? null : you, started: this.started, state: this.state };
-      c.out.send(msg);
-    }
+    for (const id of this.clients.keys()) this.sendTo(id);
+  }
+
+  private sendTo(id: string) {
+    const c = this.clients.get(id);
+    if (!c) return;
+    const you = this.seats.findIndex((s) => s.client === id);
+    const msg: RoomMsg = { t: 'room', v: this.v, b: this.boot, got: this.got.get(id)?.n ?? 0, game: this.game, code: this.code, seats: this.seats, you: you < 0 ? null : you, started: this.started, state: this.state };
+    c.out.send(msg);
   }
 
   close() {
+    window.removeEventListener('online', this.wake);
+    document.removeEventListener('visibilitychange', this.wake);
     this.stopJoins();
     this.list(false);
     clearInterval(this.beat);
@@ -274,7 +338,7 @@ export function browse(game: GameId, on: (list: Listing[]) => void): () => void 
 
 const GUEST_KEY = 'ninnies.guest';
 /** A guest back within this long (a reload, the app reopened) goes straight back to their seat. */
-const REJOIN_MS = 10 * 60 * 1000;
+const REJOIN_MS = 60 * 60 * 1000;
 
 interface GuestSave {
   game: GameId;
@@ -315,6 +379,12 @@ export class GuestRoom {
   /** The last snapshot shown in full, and whether a newer one is still being shown. */
   private shown = 0;
   private showing = false;
+  /** Heard from the host on this line yet (else the knock may have been lost). */
+  private answered = false;
+  /** This run of the page, and what it's done that the host hasn't confirmed yet. */
+  private boot = newCode().slice(0, 6);
+  private n = 0;
+  private pending: { n: number; msg: unknown; at: number }[] = [];
 
   constructor(
     readonly game: GameId,
@@ -327,6 +397,8 @@ export class GuestRoom {
     setGuestSave({ game, code, id: this.id, name, at: Date.now() });
     this.connect();
     this.watch = window.setInterval(() => this.check(), 3000);
+    window.addEventListener('online', this.wake);
+    document.addEventListener('visibilitychange', this.wake);
   }
 
   private connect() {
@@ -334,11 +406,33 @@ export class GuestRoom {
     this.outbox?.close();
     this.knocking?.abort();
     this.since = performance.now();
-    this.inbox = new Inbox(`${this.code}/g/${this.id}`, (m) => this.heard(m as RoomMsg));
-    this.outbox = new Outbox(`${this.code}/h/${this.id}`);
+    this.answered = false;
+    const line = newCode().slice(0, 6);
+    this.inbox = new Inbox(`${this.code}/g/${this.id}/${line}`, (m) => this.heard(m as RoomMsg));
+    this.outbox = new Outbox(`${this.code}/h/${this.id}/${line}`);
     this.knocking = new AbortController();
-    void knock(`${this.code}/join`, { id: this.id, name: this.name }, this.knocking.signal);
+    void knock(`${this.code}/join`, { id: this.id, boot: this.boot, name: this.name, line }, this.knocking.signal);
+    // Anything unconfirmed may have been lost with the old line.
+    for (const p of this.pending) this.resend(p);
   }
+
+  private resend(p: { msg: unknown; at: number }) {
+    p.at = performance.now();
+    this.outbox?.send(p.msg);
+  }
+
+  /**
+   * Back in front (the phone unlocked, the app reopened) or back online: if the host's gone
+   * quiet meanwhile, reconnect now rather than waiting for the watch to notice.
+   */
+  private wake = () => {
+    if (document.hidden) return;
+    const heard = Math.max(this.inbox?.heardAt ?? 0, this.since);
+    if (performance.now() - heard > HEARTBEAT + 2000) {
+      this.setUp(false);
+      this.connect();
+    }
+  };
 
   /** A room this phone was in a moment ago (before a reload), to go straight back to. */
   static recent(): { game: GameId; code: string; name: string } | null {
@@ -348,9 +442,14 @@ export class GuestRoom {
 
   private heard(m: RoomMsg) {
     if (m?.t !== 'room') return;
+    this.answered = true;
     this.setUp(true);
     setGuestSave({ game: this.game, code: this.code, id: this.id, name: this.name, at: Date.now() });
-    if (this.last && this.last.v === m.v) {
+    // What the host has had needn't be sent again.
+    if (typeof m.got === 'number') this.pending = this.pending.filter((p) => p.n > m.got);
+    // An older snapshot, held up somewhere: there's already a newer one.
+    if (this.last && this.last.b === m.b && m.v < this.last.v) return;
+    if (this.last && this.last.b === m.b && this.last.v === m.v) {
       // A heartbeat: say where we are, so the host knows we're still here.
       if (!this.showing) this.seenUpTo(this.shown);
       return;
@@ -368,16 +467,28 @@ export class GuestRoom {
 
   private seenUpTo(v: number) {
     this.shown = v;
-    this.outbox?.send({ t: 'seen', v });
+    // Not worth queueing behind anything: the next heartbeat says it again.
+    if (this.outbox?.idle) this.outbox.send({ t: 'seen', v });
   }
 
   private check() {
     const now = performance.now();
     const heard = Math.max(this.inbox?.heardAt ?? 0, this.since);
-    if (now - heard > QUIET || (this.outbox?.stuckFor() ?? 0) > STUCK) {
+    const lost = !this.answered && now - this.since > ANSWER;
+    if (lost || now - heard > QUIET || (this.outbox?.stuckFor() ?? 0) > STUCK) {
       this.setUp(false);
       this.connect();
+      return;
     }
+    for (const p of this.pending) if (now - p.at > RESEND) this.resend(p);
+  }
+
+  /** Send something the host must get: numbered, and sent again until it's confirmed. */
+  private tell(msg: Record<string, unknown>) {
+    const n = ++this.n;
+    const p = { n, msg: { ...msg, n }, at: 0 };
+    this.pending.push(p);
+    this.resend(p);
   }
 
   private setUp(up: boolean) {
@@ -387,19 +498,21 @@ export class GuestRoom {
   }
 
   act(a: unknown) {
-    this.outbox?.send({ t: 'act', a });
+    this.tell({ t: 'act', a });
   }
 
   /** Change your name (before the game starts). */
   rename(name: string) {
     this.name = name;
-    this.outbox?.send({ t: 'name', name });
+    this.tell({ t: 'name', name });
   }
 
   /** Leave for good: no going back on the next start. */
   close() {
     setGuestSave(null);
     clearInterval(this.watch);
+    window.removeEventListener('online', this.wake);
+    document.removeEventListener('visibilitychange', this.wake);
     this.inbox?.close();
     this.outbox?.close();
     this.knocking?.abort();

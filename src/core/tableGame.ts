@@ -86,11 +86,18 @@ export abstract class TableGame<S> implements GameController {
   }
 
   /**
-   * Like `after`, but first lets the phones playing along online catch up (`room.behind()`), so
-   * the host doesn't race ahead of what they're seeing. It counts as pending meanwhile.
+   * Like `after`, but also lets the phones playing along online catch up (`room.behind()`), so
+   * the host doesn't race ahead of what they're seeing. The wait runs alongside the delay, not
+   * after it. It counts as pending meanwhile.
    */
   protected afterSynced(name: string, ms: number, room: { behind(): boolean } | null, fn: () => void) {
-    const go = () => (room?.behind() ? this.after(name, 150, go) : this.after(name, ms, fn));
+    const at = performance.now() + ms;
+    const go = () => {
+      const left = at - performance.now();
+      if (left > 0) this.after(name, left, go);
+      else if (room?.behind()) this.after(name, 100, go);
+      else fn();
+    };
     go();
   }
 

@@ -376,7 +376,8 @@ export class HeartsGame extends TableGame<HeartsState> {
     } else if (s.phase === 'pass') {
       this.aiPasses();
     } else if (s.phase === 'play' && this.isAi(s.turn)) {
-      this.afterSynced('next', this.speed() * (0.8 + Math.random() * 0.5), this.room, () => {
+      // Cards follow each other at the computer's own pace; a new trick waits for the guests to have seen the last swept.
+      this.afterSynced('next', this.speed() * (0.8 + Math.random() * 0.5), s.trick.length ? null : this.room, () => {
         const seat = s.turn;
         if (this.state === s && this.isAi(seat)) this.play(seat, chooseCard(s, seat, Math.random, this.skill(seat)));
       });
