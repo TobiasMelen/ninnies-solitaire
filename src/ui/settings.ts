@@ -67,6 +67,9 @@ export interface Settings {
   poolFast: boolean;
   /** Who you last played pool against ('solo' is on your own). */
   poolOpponent: 'solo' | 'easy' | 'medium' | 'hard';
+  /** Quiz Wheel: three slices to win instead of six. */
+  quizShort: boolean;
+  quizFast: boolean;
   /** 'auto' follows the device's language. */
   lang: 'auto' | Lang;
   /** Skip the setup step when starting that game (the "Remember" box). */
@@ -76,6 +79,7 @@ export interface Settings {
   rememberFreecell: boolean;
   rememberLandscaper: boolean;
   rememberPool: boolean;
+  rememberQuiz: boolean;
 }
 
 const KEY = 'ninnies.settings.v1';
@@ -113,6 +117,8 @@ const DEFAULTS: Settings = {
   poolGuide: true,
   poolFast: false,
   poolOpponent: 'medium',
+  quizShort: false,
+  quizFast: false,
   lang: 'auto',
   rememberSpider: false,
   rememberHearts: false,
@@ -120,6 +126,7 @@ const DEFAULTS: Settings = {
   rememberFreecell: false,
   rememberLandscaper: false,
   rememberPool: false,
+  rememberQuiz: false,
 };
 
 type Listener = (s: Settings) => void;

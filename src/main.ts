@@ -13,6 +13,9 @@ import { EscapeGame } from './games/escape/EscapeGame';
 import { warmAll } from './games/escape/rules';
 import { DanceGame } from './games/dance/DanceGame';
 import type { Level as DanceLevel } from './games/dance/chart';
+import { QuizGame } from './games/quiz/QuizGame';
+import { GuestRoom, gameOfCode } from './net/room';
+import { myName } from './net/lobby';
 import type { Variant } from './games/pool/rules';
 import type { SuitCount } from './games/spider/rules';
 import { MOVE_MS, courtUrl } from './ui/cardLayer';
@@ -33,6 +36,7 @@ const dlgWin = $<HTMLDialogElement>('#dlg-win');
 const dlgStuck = $<HTMLDialogElement>('#dlg-stuck');
 const dlgMenu = $<HTMLDialogElement>('#dlg-menu');
 const dlgSetup = $<HTMLDialogElement>('#dlg-setup');
+const dlgJoin = $<HTMLDialogElement>('#dlg-join');
 
 // ───────── language ─────────
 
@@ -86,7 +90,7 @@ function close(d: HTMLDialogElement, value = 'close') {
 }
 
 // Tapping the dimmed backdrop closes a sheet.
-for (const d of [dlgWin, dlgStuck, dlgMenu]) {
+for (const d of [dlgWin, dlgStuck, dlgMenu, dlgJoin]) {
   d.addEventListener('click', (e) => {
     if (e.target === d) close(d);
   });
@@ -159,7 +163,7 @@ for (const type of ['gesturestart', 'gesturechange', 'dblclick']) {
 
 // ───────── games ─────────
 
-type AnyGame = SpiderGame | HeartsGame | SpiteGame | FreeCellGame | LandscaperGame | PoolGame | BurrowGame | EscapeGame | DanceGame;
+type AnyGame = SpiderGame | HeartsGame | SpiteGame | FreeCellGame | LandscaperGame | PoolGame | BurrowGame | EscapeGame | DanceGame | QuizGame;
 type GameOf<T extends GameId> = T extends 'spider'
   ? SpiderGame
   : T extends 'hearts'
@@ -176,7 +180,9 @@ type GameOf<T extends GameId> = T extends 'spider'
               ? EscapeGame
               : T extends 'dance'
                 ? DanceGame
-                : LandscaperGame;
+                : T extends 'quiz'
+                  ? QuizGame
+                  : LandscaperGame;
 const LAST_KEY = 'ninnies.lastGame';
 
 const bunny = new Bunny(board);
@@ -256,7 +262,9 @@ function getGame(id: GameId): AnyGame {
                     ? new EscapeGame(layer, hooks)
                     : id === 'dance'
                       ? new DanceGame(layer, hooks)
-                      : new LandscaperGame(layer, hooks);
+                      : id === 'quiz'
+                        ? new QuizGame(layer, hooks)
+                        : new LandscaperGame(layer, hooks);
     games[id] = g;
   }
   return g;
@@ -378,6 +386,7 @@ function savedSummary(id: GameId): string | null {
   if (id === 'burrow') return BurrowGame.saved();
   if (id === 'escape') return EscapeGame.saved();
   if (id === 'dance') return DanceGame.saved();
+  if (id === 'quiz') return QuizGame.saved();
   if (id === 'freecell') {
     const f = FreeCellGame.saved();
     return f ? t('freecell.status', { moves: tn('moves', f.moves), time: fmtTime(f.ms) }) : null;
@@ -513,6 +522,58 @@ home.querySelectorAll<HTMLElement>('[data-dance]').forEach((btn) =>
     }),
   ),
 );
+$('#quiz-play').addEventListener('click', () =>
+  setup('quiz', t('quiz.setupLine'), () => {
+    const g = switchTo('quiz');
+    hideHome();
+    g.newGame();
+    g.unpause();
+  }),
+);
+home.querySelectorAll<HTMLElement>('[data-join]').forEach((btn) => btn.addEventListener('click', () => openJoin()));
+
+// ───────── joining a game on another phone ─────────
+
+/** The join sheet, with a code already filled in when the app was opened from a join link. */
+function openJoin(code = '') {
+  $<HTMLInputElement>('#join-code').value = code;
+  $<HTMLInputElement>('#join-name').value = myName();
+  $('#join-error').textContent = '';
+  open(dlgJoin);
+}
+onClose.set(dlgJoin, (v) => {
+  if (v !== 'join') return;
+  const code = $<HTMLInputElement>('#join-code').value.replace(/[^a-z0-9]/gi, '').toUpperCase();
+  const name = $<HTMLInputElement>('#join-name').value.trim().slice(0, 16);
+  if (name) store.set('ninnies.name', name);
+  if (joinRoom(code, name || t('lobby.guest'))) return;
+  window.setTimeout(() => {
+    openJoin(code);
+    $('#join-error').textContent = t('join.badCode');
+  }, 400);
+});
+
+/** Into someone else's room, by its code; false if the code isn't one. */
+function joinRoom(code: string, name: string) {
+  const id = gameOfCode(code);
+  if (id !== 'quiz') return false;
+  const g = switchTo(id);
+  hideHome();
+  g.join(new GuestRoom(code, name), () => go(showHome));
+  g.unpause();
+  return true;
+}
+// Opened from a join link (a scanned QR code): straight to the join sheet.
+const joinParam = new URLSearchParams(location.search).get('join');
+const rejoin = GuestRoom.recent();
+if (joinParam) history.replaceState(history.state, '', location.pathname);
+if (joinParam && joinParam.toUpperCase() !== rejoin?.code) {
+  window.setTimeout(() => openJoin(joinParam), 300);
+} else if (rejoin) {
+  // Reloaded (or reopened) in the middle of someone else's game: straight back to it.
+  window.setTimeout(() => go(() => joinRoom(rejoin.code, rejoin.name), false), 0);
+}
+
 $('#freecell-play').addEventListener('click', () =>
   setup('freecell', t('freecell.setupLine'), () => {
     const g = switchTo('freecell');
@@ -684,6 +745,8 @@ const TOGGLES: Toggle[] = [
   { key: 'landscaperClaims', group: 'play', games: ['landscaper'] },
   { key: 'poolGuide', group: 'play', games: ['pool'] },
   { key: 'poolFast', group: 'play', games: ['pool'] },
+  { key: 'quizShort', group: 'play', games: ['quiz'] },
+  { key: 'quizFast', group: 'play', games: ['quiz'] },
   { key: 'fourColour', group: 'cards' },
   { key: 'largePrint', group: 'cards' },
   { key: 'sound', group: 'feel' },
@@ -717,6 +780,7 @@ const GAME_OPTIONS: { id: GameId; remember: keyof Settings }[] = [
   { id: 'freecell', remember: 'rememberFreecell' },
   { id: 'landscaper', remember: 'rememberLandscaper' },
   { id: 'pool', remember: 'rememberPool' },
+  { id: 'quiz', remember: 'rememberQuiz' },
 ];
 const gameName = (id: GameId) => t(`${id}.name` as Key);
 

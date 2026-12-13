@@ -109,6 +109,21 @@
               </div>
             </div>
           </article>
+          <article class="game-tile" data-game="quiz">
+            <div class="tile-art mini-deck quiz-art" aria-hidden="true">
+              <span class="mini-wedge" data-k="a"></span>
+              <span class="mini-wedge" data-k="b"></span>
+              <span class="mini-wedge" data-k="c"></span>
+            </div>
+            <div class="tile-body">
+              <h3 data-i18n="quiz.name">Quiz Wheel</h3>
+              <p data-i18n="quiz.blurb">Race round the wheel answering questions to win a slice of every colour.</p>
+              <div class="suit-pick two">
+                <button type="button" id="quiz-play"><b data-i18n="play">Play</b><small data-i18n="quiz.sub">Here, online or against the computer</small></button>
+                <button type="button" data-join><b data-i18n="join.button">Join</b><small data-i18n="join.sub">A game on another phone</small></button>
+              </div>
+            </div>
+          </article>
           <article class="game-tile" data-game="landscaper">
             <div class="tile-art mini-deck landscaper-art" aria-hidden="true">
               <span class="mini-tile" data-k="city"></span>
@@ -276,6 +291,21 @@
           <button value="restart" class="btn" id="menu-restart">Restart this deal</button>
           <button value="settings" class="btn" data-i18n="menu.settings">Settings</button>
           <button value="home" class="btn ghost" data-i18n="menu.main">Main menu</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="dlg-join" class="sheet">
+      <form method="dialog">
+        <div class="grab" aria-hidden="true"></div>
+        <h2 data-i18n="join.title">Join a game</h2>
+        <p class="muted" data-i18n="join.text">Type the code shown on the other phone, or scan its QR code with the camera.</p>
+        <label class="join-field"><span data-i18n="join.code">Room code</span><input id="join-code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="QAB CDE" /></label>
+        <label class="join-field"><span data-i18n="join.name">Your name</span><input id="join-name" autocomplete="nickname" maxlength="16" /></label>
+        <p id="join-error" class="join-error" role="alert"></p>
+        <div class="menu-list">
+          <button value="join" class="btn primary" data-i18n="join.button">Join</button>
+          <button value="close" class="btn ghost" data-i18n="join.cancel">Cancel</button>
         </div>
       </form>
     </dialog>
