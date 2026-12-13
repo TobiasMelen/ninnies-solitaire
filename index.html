@@ -118,10 +118,10 @@
             <div class="tile-body">
               <h3 data-i18n="quiz.name">Quiz Wheel</h3>
               <p data-i18n="quiz.blurb">Race round the wheel answering questions to win a slice of every colour.</p>
-              <div class="suit-pick two">
+              <div class="suit-pick one">
                 <button type="button" id="quiz-play"><b data-i18n="play">Play</b><small data-i18n="quiz.sub">Here, online or against the computer</small></button>
-                <button type="button" data-join><b data-i18n="join.button">Join</b><small data-i18n="join.sub">A game on another phone</small></button>
               </div>
+              <div class="tile-tables" data-tables="quiz" hidden></div>
             </div>
           </article>
           <article class="game-tile" data-game="landscaper">
@@ -133,10 +133,10 @@
             <div class="tile-body">
               <h3 data-i18n="landscaper.name">Landscaper</h3>
               <p data-i18n="landscaper.blurb">Lay tiles to grow roads, cities and fields, and claim them with your followers.</p>
-              <div class="suit-pick two">
+              <div class="suit-pick one">
                 <button type="button" id="landscaper-play"><b data-i18n="play">Play</b><small data-i18n="landscaper.sub">Here, online or against the computer</small></button>
-                <button type="button" data-join><b data-i18n="join.button">Join</b><small data-i18n="join.sub">A game on another phone</small></button>
               </div>
+              <div class="tile-tables" data-tables="landscaper" hidden></div>
             </div>
           </article>
           <article class="game-tile" data-game="burrow">
@@ -299,11 +299,8 @@
     <dialog id="dlg-join" class="sheet">
       <form method="dialog">
         <div class="grab" aria-hidden="true"></div>
-        <h2 data-i18n="join.title">Join a game</h2>
-        <p class="muted" data-i18n="join.text">Type the code shown on the other phone, or scan its QR code with the camera.</p>
-        <label class="join-field"><span data-i18n="join.code">Room code</span><input id="join-code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="QAB CDE" /></label>
-        <label class="join-field"><span data-i18n="join.name">Your name</span><input id="join-name" autocomplete="nickname" maxlength="16" /></label>
-        <p id="join-error" class="join-error" role="alert"></p>
+        <h2 id="join-title" data-i18n="join.title">Join a game</h2>
+        <label class="join-field"><span data-i18n="join.name">Your name</span><input id="join-name" autocomplete="nickname" maxlength="16" enterkeyhint="go" /></label>
         <div class="menu-list">
           <button value="join" class="btn primary" data-i18n="join.button">Join</button>
           <button value="close" class="btn ghost" data-i18n="join.cancel">Cancel</button>

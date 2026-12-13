@@ -3,7 +3,7 @@ import { type GameHooks, type HudStat, store } from '../../core/game';
 import { TableGame } from '../../core/tableGame';
 import { type Key, t } from '../../i18n';
 import { GuestLobby, Lobby } from '../../net/lobby';
-import { type GuestRoom, HostRoom, type RoomMsg, type Seat as PlayerSeat, local, showCode } from '../../net/room';
+import { type GuestRoom, HostRoom, type RoomMsg, type Seat as PlayerSeat, local } from '../../net/room';
 import { haptic, sfx, unlockAudio } from '../../ui/feedback';
 import { settings, updateSettings } from '../../ui/settings';
 import { ADVISOR, LEVELS, STYLES, type Seat, type Style, seatOf, skillOf, styleOf } from './ai';
@@ -114,7 +114,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
   }
 
   static saved(): string | null {
-    if (liveGuest) return t('lobby.guestStatus', { code: showCode(liveGuest) });
+    if (liveGuest) return t('lobby.guestStatus');
     const s = store.get<LandscaperState>(SAVE_KEY);
     if (!s || s.over) return null;
     return t('landscaper.saved', { pts: s.scores[0], n: s.pile.length + 1 });
@@ -219,7 +219,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
   }
 
   status() {
-    if (this.guest) return t('lobby.guestStatus', { code: showCode(this.guest.code) });
+    if (this.guest) return t('lobby.guestStatus');
     return t('landscaper.saved', { pts: this.state.scores[0], n: this.state.pile.length + 1 });
   }
 
@@ -272,7 +272,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
     this.announced = -1;
     // Reopen the room under the same code: guests still on the page find their way back.
     if (s.room && s.options.seats?.some((x) => x.kind === 'online')) {
-      this.room = new HostRoom('landscaper', s.options.seats, s.room);
+      this.room = new HostRoom('landscaper', s.options.seats, 4, s.room);
       this.room.started = true;
       this.room.onAct = (p, a) => this.fromGuest(p, a);
       this.publish();

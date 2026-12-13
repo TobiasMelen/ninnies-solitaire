@@ -147,3 +147,36 @@ export async function knock(path: string, body: unknown, signal: AbortSignal) {
     await wait(300 + Math.random() * 900, signal);
   }
 }
+
+/**
+ * Keep offering `body()` on a shared path until stopped: each time someone collects it, offer it
+ * again a moment later (fresh, so it's never stale for long). `up` says whether the relay answers.
+ */
+export function offer(path: string, body: () => unknown, up: (ok: boolean) => void): () => void {
+  const stop = new AbortController();
+  void (async () => {
+    while (!stop.signal.aborted) {
+      // Give up on an offer nobody takes within a while, and make a fresh one.
+      const turn = new AbortController();
+      const timer = window.setTimeout(() => turn.abort(), 10000);
+      const quit = () => turn.abort();
+      stop.signal.addEventListener('abort', quit, { once: true });
+      let pause = 1500;
+      try {
+        const r = await post(path, body(), turn.signal);
+        up(true);
+        // Someone else is on the path: try again soon.
+        if (r === 'busy') pause = 300 + Math.random() * 700;
+      } catch {
+        if (!turn.signal.aborted) {
+          up(false);
+          pause = RETRY * 2;
+        } else pause = 0;
+      }
+      clearTimeout(timer);
+      stop.signal.removeEventListener('abort', quit);
+      if (pause) await wait(pause, stop.signal);
+    }
+  })();
+  return () => stop.abort();
+}

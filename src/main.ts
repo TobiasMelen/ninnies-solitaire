@@ -14,8 +14,8 @@ import { warmAll } from './games/escape/rules';
 import { DanceGame } from './games/dance/DanceGame';
 import type { Level as DanceLevel } from './games/dance/chart';
 import { QuizGame } from './games/quiz/QuizGame';
-import { GuestRoom, gameOfCode } from './net/room';
-import { myName } from './net/lobby';
+import { GuestRoom, type Listing, browse } from './net/room';
+import { esc, myName, setMyName, tableName } from './net/lobby';
 import type { Variant } from './games/pool/rules';
 import type { SuitCount } from './games/spider/rules';
 import { MOVE_MS, courtUrl } from './ui/cardLayer';
@@ -408,10 +408,12 @@ function showHome() {
   home.querySelectorAll<HTMLElement>('[data-level]').forEach((b) => b.classList.toggle('current', b.dataset.level === level));
   home.classList.remove('hidden');
   home.scrollTop = 0;
+  browseTables(true);
 }
 
 function hideHome() {
   home.classList.add('hidden');
+  browseTables(false);
 }
 
 /** Bring the last game's save onto the table if it isn't there already. */
@@ -530,48 +532,80 @@ $('#quiz-play').addEventListener('click', () =>
     g.unpause();
   }),
 );
-home.querySelectorAll<HTMLElement>('[data-join]').forEach((btn) => btn.addEventListener('click', () => openJoin()));
-
 // ───────── joining a game on another phone ─────────
 
-/** The join sheet, with a code already filled in when the app was opened from a join link. */
-function openJoin(code = '') {
-  $<HTMLInputElement>('#join-code').value = code;
+/** Games that can be joined, and the open tables on their tiles while the start screen is up. */
+type Joinable = 'quiz' | 'landscaper';
+const JOINABLE: Joinable[] = ['quiz', 'landscaper'];
+const isJoinable = (id: string | null): id is Joinable => JOINABLE.includes(id as Joinable);
+let stopBrowsing: (() => void)[] = [];
+
+function browseTables(on: boolean) {
+  stopBrowsing.forEach((stop) => stop());
+  stopBrowsing = [];
+  if (!on) return;
+  for (const id of JOINABLE) stopBrowsing.push(browse(id, (list) => showTables(id, list)));
+}
+
+function showTables(id: Joinable, list: Listing[]) {
+  const el = home.querySelector<HTMLElement>(`[data-tables="${id}"]`);
+  if (!el) return;
+  const had = new Set([...el.querySelectorAll<HTMLElement>('[data-code]')].map((b) => b.dataset.code));
+  el.innerHTML = list
+    .map(
+      (l) => `<button type="button" class="table-join${had.has(l.code) ? '' : ' new'}" data-code="${l.code}" data-host="${esc(l.host)}">
+      <span><b>${tableName(l.host)}</b><small>${t('join.players', { n: l.players, max: l.max })}</small></span><i>${t('join.button')}</i></button>`,
+    )
+    .join('');
+  el.hidden = !list.length;
+}
+
+home.querySelectorAll<HTMLElement>('[data-tables]').forEach((el) =>
+  el.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-code]');
+    if (b) openJoin(el.dataset.tables as Joinable, b.dataset.code!, b.dataset.host ?? '');
+  }),
+);
+
+let joining: { game: Joinable; code: string } | null = null;
+
+/** Ask for your name before sitting down at someone's table. */
+function openJoin(game: Joinable, code: string, host = '') {
+  joining = { game, code };
+  $('#join-title').innerHTML = host ? t('join.titleAt', { table: tableName(host) }) : t('join.title');
   $<HTMLInputElement>('#join-name').value = myName();
-  $('#join-error').textContent = '';
   open(dlgJoin);
 }
 onClose.set(dlgJoin, (v) => {
-  if (v !== 'join') return;
-  const code = $<HTMLInputElement>('#join-code').value.replace(/[^a-z0-9]/gi, '').toUpperCase();
+  const to = joining;
+  joining = null;
+  if (v !== 'join' || !to) return;
   const name = $<HTMLInputElement>('#join-name').value.trim().slice(0, 16);
-  if (name) store.set('ninnies.name', name);
-  if (joinRoom(code, name || t('lobby.guest'))) return;
-  window.setTimeout(() => {
-    openJoin(code);
-    $('#join-error').textContent = t('join.badCode');
-  }, 400);
+  if (name) setMyName(name);
+  joinRoom(to.game, to.code, name || t('lobby.guest'));
 });
 
-/** Into someone else's room, by its code; false if the code isn't one. */
-function joinRoom(code: string, name: string) {
-  const id = gameOfCode(code);
-  if (id !== 'quiz' && id !== 'landscaper') return false;
+/** Into someone else's room. */
+function joinRoom(id: Joinable, code: string, name: string) {
+  browseTables(false);
   const g = switchTo(id);
   hideHome();
-  g.join(new GuestRoom(code, name), () => go(showHome));
+  g.join(new GuestRoom(id, code, name), () => go(showHome));
   g.unpause();
-  return true;
 }
+
 // Opened from a join link (a scanned QR code): straight to the join sheet.
-const joinParam = new URLSearchParams(location.search).get('join');
+const params = new URLSearchParams(location.search);
+const joinParam = params.get('join');
+const joinGame = params.get('game');
 const rejoin = GuestRoom.recent();
 if (joinParam) history.replaceState(history.state, '', location.pathname);
-if (joinParam && joinParam.toUpperCase() !== rejoin?.code) {
-  window.setTimeout(() => openJoin(joinParam), 300);
-} else if (rejoin) {
+if (joinParam && isJoinable(joinGame) && joinParam !== rejoin?.code) {
+  window.setTimeout(() => openJoin(joinGame, joinParam), 300);
+} else if (rejoin && isJoinable(rejoin.game)) {
   // Reloaded (or reopened) in the middle of someone else's game: straight back to it.
-  window.setTimeout(() => go(() => joinRoom(rejoin.code, rejoin.name), false), 0);
+  const back = rejoin.game;
+  window.setTimeout(() => go(() => joinRoom(back, rejoin.code, rejoin.name), false), 0);
 }
 
 $('#freecell-play').addEventListener('click', () =>

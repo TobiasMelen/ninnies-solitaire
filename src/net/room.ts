@@ -1,16 +1,18 @@
 import type { GameId } from '../core/game';
-import { Inbox, Outbox, knock, listen } from './relay';
+import { Inbox, Outbox, get, knock, listen, offer } from './relay';
 
 /**
  * A game for several phones. The host's phone runs the game and holds the one true state; every
- * other phone (a guest) joins with the room code, shows the snapshots the host sends, and sends
- * back what its player taps. Guests rejoin by themselves when the line goes quiet (a phone
- * locked, a page reloaded), and the host picks them up again by the id they come back with.
+ * other phone (a guest) joins, shows the snapshots the host sends, and sends back what its
+ * player taps. Anyone who joins before the start gets a seat under the name they give. Guests
+ * rejoin by themselves when the line goes quiet (a phone locked, a page reloaded), and the host
+ * picks them up again by the id they come back with.
  *
- * Paths, under the room code:
+ * While a room waits for players it's offered on a shared path per game (`lobbies/<game>`), so
+ * start screens can list the open tables. Paths, under the room code:
  *   join          guests knock here: { id, name }
  *   g/<id>/<n>    host → guest: room snapshots (RoomMsg)
- *   h/<id>/<n>    guest → host: { t: 'act', a }
+ *   h/<id>/<n>    guest → host: { t: 'act', a } or { t: 'name', name }
  */
 
 /** Who sits in a seat: the host's player, another player on the host's phone, a guest, or the computer. */
@@ -23,7 +25,7 @@ export interface Seat {
   level?: number;
   /** Computer players' playstyle, in games that have them. */
   style?: string;
-  /** Online seats: the phone that took it (none while it waits for someone). */
+  /** Online seats: the phone that took it. */
   client?: string;
 }
 
@@ -40,26 +42,25 @@ export interface RoomMsg {
   state: unknown;
 }
 
-/** Room codes start with the game's letter, so a code alone says which game to open. */
-const GAME_LETTER: Partial<Record<GameId, string>> = { quiz: 'Q', landscaper: 'L' };
+/** An open table, as offered to start screens. */
+export interface Listing {
+  code: string;
+  game: GameId;
+  /** The host's name. */
+  host: string;
+  players: number;
+  max: number;
+  /** When the offer was made (the host's clock). */
+  at: number;
+}
+
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
-export function newCode(game: GameId) {
-  const pick = crypto.getRandomValues(new Uint32Array(5));
-  return GAME_LETTER[game] + [...pick].map((n) => ALPHABET[n % ALPHABET.length]).join('');
+export function newCode() {
+  return [...crypto.getRandomValues(new Uint32Array(8))].map((n) => ALPHABET[n % ALPHABET.length]).join('');
 }
 
-/** The game a room code belongs to, or null if it isn't one. */
-export function gameOfCode(code: string): GameId | null {
-  const c = code.toUpperCase();
-  if (!/^[A-Z][A-Z0-9]{5}$/.test(c)) return null;
-  return (Object.keys(GAME_LETTER) as GameId[]).find((g) => GAME_LETTER[g] === c[0]) ?? null;
-}
-
-/** "QABCDE" as "QAB CDE", easier to read out. */
-export const showCode = (code: string) => `${code.slice(0, 3)} ${code.slice(3)}`;
-
-export const joinUrl = (code: string) => `${location.origin}${location.pathname}?join=${code}`;
+export const joinUrl = (game: GameId, code: string) => `${location.origin}${location.pathname}?join=${code}&game=${game}`;
 
 const cleanName = (name: unknown) => String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 16);
 
@@ -71,6 +72,8 @@ const HEARTBEAT = 8000;
 /** A guest that hears nothing for this long (or can't get a message through) knocks again. */
 const QUIET = 25000;
 const STUCK = 15000;
+/** A listed table not heard of for this long has gone. */
+const LISTING_MS = 30000;
 
 interface Client {
   out: Outbox;
@@ -80,27 +83,62 @@ interface Client {
 export class HostRoom {
   started = false;
   state: unknown = null;
-  /** Someone joined or left a seat. */
+  /** Whether the relay answers (online play works). */
+  up = true;
+  /** Someone joined, left or renamed themselves. */
   onSeats?: () => void;
+  /** The relay started or stopped answering. */
+  onStatus?: (up: boolean) => void;
   /** A guest's player did something. */
   onAct?: (seat: number, a: unknown) => void;
   private clients = new Map<string, Client>();
+  /** Guests the host took out: they can't come back to this table. */
+  private gone = new Set<string>();
   private stopJoins: () => void;
+  private stopOffer: (() => void) | null = null;
   private beat: number;
   private v = 0;
 
   constructor(
     readonly game: GameId,
     public seats: Seat[],
-    readonly code = newCode(game),
+    readonly max: number,
+    readonly code = newCode(),
   ) {
     this.stopJoins = listen(`${code}/join`, (m) => this.join(m as { id?: unknown; name?: unknown }));
     this.beat = window.setInterval(() => this.send(), HEARTBEAT);
+    this.list(true);
   }
 
-  /** Seats still waiting for someone to join. */
-  waiting() {
-    return this.seats.filter((s) => s.kind === 'online' && !s.client).length;
+  /** Offer the table on start screens (while it waits for players), or stop. */
+  list(on: boolean) {
+    this.stopOffer?.();
+    this.stopOffer = null;
+    if (!on) return;
+    this.stopOffer = offer(
+      `lobbies/${this.game}`,
+      (): Listing => ({ code: this.code, game: this.game, host: this.seats[0]?.name || '', players: this.seats.length, max: this.max, at: Date.now() }),
+      (up) => {
+        if (up === this.up) return;
+        this.up = up;
+        this.onStatus?.(up);
+      },
+    );
+  }
+
+  /** The listing changed (host's name, players): offer the new one, after a moment's typing. */
+  relist() {
+    if (!this.stopOffer) return;
+    clearTimeout(this.relisting);
+    this.relisting = window.setTimeout(() => this.stopOffer && this.list(true), 600);
+  }
+  private relisting = 0;
+
+  /** Take a guest out of the game before it starts. */
+  remove(seat: number) {
+    const client = this.seats[seat]?.client;
+    if (client) this.gone.add(client);
+    this.seats.splice(seat, 1);
   }
 
   private join(m: { id?: unknown; name?: unknown }) {
@@ -114,19 +152,27 @@ export class HostRoom {
       out: new Outbox(`${this.code}/g/${id}`, true),
       in: new Inbox(`${this.code}/h/${id}`, (msg) => this.heard(id, msg)),
     });
-    let seat = this.seats.findIndex((s) => s.kind === 'online' && s.client === id);
-    if (seat < 0 && !this.started) seat = this.seats.findIndex((s) => s.kind === 'online' && !s.client);
+    const seat = this.seats.findIndex((s) => s.client === id);
     if (seat >= 0) {
-      this.seats[seat] = { ...this.seats[seat], client: id, name: cleanName(m.name) || this.seats[seat].name };
+      this.seats[seat] = { ...this.seats[seat], name: cleanName(m.name) || this.seats[seat].name };
+      this.onSeats?.();
+    } else if (!this.started && !this.gone.has(id) && this.seats.length < this.max) {
+      this.seats.push({ kind: 'online', name: cleanName(m.name) || 'Guest', client: id });
       this.onSeats?.();
     }
     this.publish();
   }
 
   private heard(id: string, msg: unknown) {
-    const seat = this.seats.findIndex((s) => s.kind === 'online' && s.client === id);
-    const m = msg as { t?: string; a?: unknown };
-    if (seat >= 0 && m?.t === 'act') this.onAct?.(seat, m.a);
+    const seat = this.seats.findIndex((s) => s.client === id);
+    const m = msg as { t?: string; a?: unknown; name?: unknown };
+    if (seat < 0) return;
+    if (m?.t === 'act') this.onAct?.(seat, m.a);
+    if (m?.t === 'name' && !this.started && cleanName(m.name)) {
+      this.seats[seat] = { ...this.seats[seat], name: cleanName(m.name) };
+      this.onSeats?.();
+      this.publish();
+    }
   }
 
   /** Tell every guest how things stand now. */
@@ -137,7 +183,7 @@ export class HostRoom {
 
   private send() {
     for (const [id, c] of this.clients) {
-      const you = this.seats.findIndex((s) => s.kind === 'online' && s.client === id);
+      const you = this.seats.findIndex((s) => s.client === id);
       const msg: RoomMsg = { t: 'room', v: this.v, game: this.game, code: this.code, seats: this.seats, you: you < 0 ? null : you, started: this.started, state: this.state };
       c.out.send(msg);
     }
@@ -145,6 +191,7 @@ export class HostRoom {
 
   close() {
     this.stopJoins();
+    this.list(false);
     clearInterval(this.beat);
     for (const c of this.clients.values()) {
       c.out.close();
@@ -154,11 +201,48 @@ export class HostRoom {
   }
 }
 
+/**
+ * The open tables for a game, as offered by their hosts, while the start screen is up: `on` gets
+ * the list whenever it changes. Stop with the function returned.
+ */
+export function browse(game: GameId, on: (list: Listing[]) => void): () => void {
+  const stop = new AbortController();
+  const seen = new Map<string, { l: Listing; heard: number }>();
+  let shown = '';
+  const tell = () => {
+    const now = performance.now();
+    for (const [code, x] of seen) if (now - x.heard > LISTING_MS) seen.delete(code);
+    const list = [...seen.values()].map((x) => x.l).sort((a, b) => a.host.localeCompare(b.host));
+    const key = JSON.stringify(list.map((l) => [l.code, l.host, l.players]));
+    if (key === shown) return;
+    shown = key;
+    on(list);
+  };
+  void (async () => {
+    while (!stop.signal.aborted) {
+      try {
+        const l = await get<Listing>(`lobbies/${game}`, stop.signal);
+        if (l && typeof l.code === 'string' && l.game === game && l.players < l.max) seen.set(l.code, { l, heard: performance.now() });
+        else if (l?.code) seen.delete(l.code);
+        tell();
+      } catch {
+        if (!stop.signal.aborted) await new Promise((r) => setTimeout(r, 2500));
+      }
+    }
+  })();
+  const timer = window.setInterval(tell, 5000);
+  return () => {
+    stop.abort();
+    clearInterval(timer);
+  };
+}
+
 const GUEST_KEY = 'ninnies.guest';
 /** A guest back within this long (a reload, the app reopened) goes straight back to their seat. */
 const REJOIN_MS = 10 * 60 * 1000;
 
 interface GuestSave {
+  game: GameId;
   code: string;
   id: string;
   name: string;
@@ -195,13 +279,14 @@ export class GuestRoom {
   private since = performance.now();
 
   constructor(
+    readonly game: GameId,
     readonly code: string,
-    readonly name: string,
+    public name: string,
   ) {
     // The same id for the same room, so a reload takes back the same seat.
     const saved = guestSave();
     this.id = saved?.code === code ? saved.id : crypto.randomUUID();
-    setGuestSave({ code, id: this.id, name, at: Date.now() });
+    setGuestSave({ game, code, id: this.id, name, at: Date.now() });
     this.connect();
     this.watch = window.setInterval(() => this.check(), 3000);
   }
@@ -218,15 +303,15 @@ export class GuestRoom {
   }
 
   /** A room this phone was in a moment ago (before a reload), to go straight back to. */
-  static recent(): { code: string; name: string } | null {
+  static recent(): { game: GameId; code: string; name: string } | null {
     const g = guestSave();
-    return g && Date.now() - g.at < REJOIN_MS ? { code: g.code, name: g.name } : null;
+    return g?.game && Date.now() - g.at < REJOIN_MS ? { game: g.game, code: g.code, name: g.name } : null;
   }
 
   private heard(m: RoomMsg) {
     if (m?.t !== 'room') return;
     this.setUp(true);
-    setGuestSave({ code: this.code, id: this.id, name: this.name, at: Date.now() });
+    setGuestSave({ game: this.game, code: this.code, id: this.id, name: this.name, at: Date.now() });
     if (this.last && this.last.v === m.v) return;
     this.last = m;
     this.onRoom?.(m);
@@ -249,6 +334,12 @@ export class GuestRoom {
 
   act(a: unknown) {
     this.outbox?.send({ t: 'act', a });
+  }
+
+  /** Change your name (before the game starts). */
+  rename(name: string) {
+    this.name = name;
+    this.outbox?.send({ t: 'name', name });
   }
 
   /** Leave for good: no going back on the next start. */

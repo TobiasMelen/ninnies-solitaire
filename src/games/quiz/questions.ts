@@ -77,27 +77,30 @@ export function warm() {
   for (let c = 0; c < API_CATS.length; c++) if ((pool()[c]?.length ?? 0) < LOW) refill(c).catch(() => {});
 }
 
-/** A question in `cat`: a fresh one if there is one (fetching if need be), else an old one. */
-export async function draw(cat: number): Promise<Question | null> {
-  if (!pool()[cat]?.length) await refill(cat).catch(() => {});
+/** Up to `n` questions in `cat` off the pool (fetching first if it's empty); old ones if offline. */
+export async function take(cat: number, n: number): Promise<Question[]> {
+  if ((pool()[cat]?.length ?? 0) < n) await Promise.race([refill(cat).catch(() => {}), new Promise((r) => setTimeout(r, 6000))]);
   const all = pool();
-  const q = all[cat]?.shift();
-  if (q) {
-    store.set(POOL_KEY, all);
+  const got = (all[cat] ?? []).splice(0, n);
+  store.set(POOL_KEY, all);
+  if (got.length) {
     const seen = store.get<string[]>(SEEN_KEY) ?? [];
-    seen.push(q.id);
-    store.set(SEEN_KEY, seen.slice(-SEEN_MAX));
+    store.set(SEEN_KEY, [...seen, ...got.map((q) => q.id)].slice(-SEEN_MAX));
     const arch = archive();
-    arch[cat] = [...(arch[cat] ?? []).filter((x) => x.id !== q.id), q].slice(-ARCHIVE_MAX);
+    const ids = new Set(got.map((q) => q.id));
+    arch[cat] = [...(arch[cat] ?? []).filter((x) => !ids.has(x.id)), ...got].slice(-ARCHIVE_MAX);
     store.set(ARCHIVE_KEY, arch);
-    if (all[cat].length < LOW) refill(cat).catch(() => {});
-    return q;
   }
-  // Offline with nothing new: one asked before, its answers shuffled again.
-  const old = archive()[cat];
-  if (!old?.length) return null;
-  const o = old[Math.floor(Math.random() * old.length)];
-  const right = o.choices[o.answer];
-  const choices = shuffle([...o.choices]);
-  return { ...o, choices, answer: choices.indexOf(right) };
+  if ((all[cat]?.length ?? 0) < LOW) refill(cat).catch(() => {});
+  if (got.length) return got;
+  // Offline with nothing new: ones asked before, their answers shuffled again.
+  const old = shuffle([...(archive()[cat] ?? [])]).slice(0, n);
+  return old.map((o) => {
+    const right = o.choices[o.answer];
+    const choices = shuffle([...o.choices]);
+    return { ...o, choices, answer: choices.indexOf(right) };
+  });
 }
+
+/** A deck for a new game: `n` questions in every category. */
+export const deal = (n: number) => Promise.all(API_CATS.map((_, c) => take(c, n)));

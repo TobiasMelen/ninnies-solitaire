@@ -117,10 +117,13 @@ export interface QuizState {
   right: number[];
   /** The online room this game is played in (host only), to reopen after a reload. */
   room?: string;
+  /** Questions dealt ready for each category (every phone has them, so they show at once). */
+  deck: Question[][];
 }
 
-export function newGame(seats: Seat[], goal = CATS): QuizState {
+export function newGame(seats: Seat[], goal = CATS, deck: Question[][] = Array.from({ length: CATS }, () => [])): QuizState {
   return {
+    deck,
     seats,
     players: seats.map(() => ({ pos: HUB, slices: Array(CATS).fill(false) })),
     goal,
@@ -179,6 +182,14 @@ export function move(s: QuizState, to: number) {
 export function pick(s: QuizState, cat: number) {
   s.cat = cat;
   s.phase = 'fetch';
+}
+
+/** Ask the next question in the category from the deck; false if that pile is empty. */
+export function askFromDeck(s: QuizState): boolean {
+  const q = s.cat === null ? undefined : s.deck[s.cat]?.shift();
+  if (!q) return false;
+  ask(s, q);
+  return true;
 }
 
 export function ask(s: QuizState, q: Question) {
