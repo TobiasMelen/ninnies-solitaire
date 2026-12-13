@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { mulberry32 } from '../../core/cards';
 import { ADVISOR, SKILL, type Skill, bestPileFor, chooseBuild, chooseDiscard } from './ai';
-import { type Player, type SpiteState, apply, buildDeck, buildMoves, canBuild, newGame, needs } from './rules';
+import { type Player, type SpiteState, apply, buildDeck, buildMoves, canBuild, hidden, hideFrom, legal, newGame, needs, seen } from './rules';
 
 /** AI strength comparisons are slow; they run with `npm run test:strength`. */
 const STRENGTH = !!import.meta.env.STRENGTH;
@@ -129,5 +129,47 @@ describe('AI', () => {
     const m = chooseDiscard(s, p, mulberry32(1), ADVISOR);
     expect(m.t === 'discard' && m.index).not.toBe(0);
     expect(buildMoves(s, p).length).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe('played on two phones', () => {
+  it("shows each player their own side, without the other's cards", () => {
+    const s = newGame(11, opts);
+    s.players = [
+      { kind: 'me', name: 'Host' },
+      { kind: 'online', name: 'Guest' },
+    ];
+    const v = seen(s, 1);
+    expect(v.turn).toBe(1 - s.turn);
+    expect(v.seats[0].hand.map((c) => c.id)).toEqual(s.seats[1].hand.map((c) => c.id));
+    expect(v.seats[0].goal.at(-1)).toEqual(s.seats[1].goal.at(-1));
+    expect(v.players?.[0].name).toBe('Guest');
+    expect([...v.seats[1].hand, ...v.stock, ...v.seats[0].goal.slice(0, -1)].every(hidden)).toBe(true);
+    expect(s.stock.some(hidden)).toBe(false);
+    // Your own view hides only the other side.
+    const mine = seen(s, 0);
+    expect(mine.seats[0].hand).toEqual(s.seats[0].hand);
+    expect(mine.seats[1].hand.every(hidden)).toBe(true);
+    // What the host sends the guest: the guest's own hand, not the host's.
+    const sent = hideFrom(s, 1);
+    expect(sent.seats[1].hand).toEqual(s.seats[1].hand);
+    expect(sent.seats[0].hand.every(hidden)).toBe(true);
+    expect(seen(sent, 1)).toEqual(v);
+  });
+
+  it("checks a move sent from the other phone against the rules", () => {
+    const s = newGame(12, opts);
+    const p = s.turn as Player;
+    const q = (1 - p) as Player;
+    expect(legal(s, q, { t: 'discard', index: 0, pile: 0 })).toBeNull();
+    expect(legal(s, p, { t: 'discard', index: 9, pile: 0 })).toBeNull();
+    expect(legal(s, p, { t: 'discard', index: 0, pile: 4 })).toBeNull();
+    expect(legal(s, p, { t: 'discard', index: 0, pile: 1, extra: 1 })).toEqual({ t: 'discard', index: 0, pile: 1 });
+    expect(legal(s, p, { t: 'pass' })).toBeNull();
+    expect(legal(s, p, 'nonsense')).toBeNull();
+    for (const m of buildMoves(s, p)) expect(legal(s, p, m)).toEqual(m);
+    s.builds[0] = [];
+    s.seats[p].hand[0] = { id: 990, suit: 'C', rank: 5, faceUp: true };
+    expect(legal(s, p, { t: 'build', source: { from: 'hand', index: 0 }, pile: 0 })).toBeNull();
   });
 });

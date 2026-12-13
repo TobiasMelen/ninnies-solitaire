@@ -56,6 +56,9 @@
   "hearts.passTo": "Skicka 3 {arrow} {who}",
   "hearts.passToRight": "Skicka 3 till {who} {arrow}",
   "hearts.broken": "Hjärter brutet",
+  "hearts.lineup": "Vilka spelar",
+  "hearts.lineupTip": "Vänner som går med från sina egna telefoner tar en datorspelares plats.",
+  "hearts.waitingPass": "Väntar på att de andra ska skicka",
   "spite.name": "Spite & Malice",
   "spite.blurb": "Töm din målhög först. Bygg 1 till 12; ★ är joker.",
   "spite.setupLine": "Mot {who}",
@@ -71,6 +74,8 @@
   "spite.pileNeeds": "Den högen behöver {n}",
   "spite.playOrDiscard": "Spela det, eller lägg det på en hög nedanför för att avsluta din tur",
   "spite.wins": "{who} vinner",
+  "spite.lobbyTip": "Den som går med från sin egen telefon tar datorns plats.",
+  "spite.backToTable": "Tillbaka till bordet",
   "freecell.name": "FreeCell",
   "freecell.blurb": "Alla kort synliga. Fyra fria platser att planera med.",
   "freecell.sub": "Nästan varje giv går att vinna",
@@ -441,5 +446,7 @@
   "quiz.dealing": "Blandar frågorna",
   "quiz.waitForIt": "Och svaret är…",
   "quiz.lockedIn": "Låst…",
-  "quiz.lockedInWho": "{who} har låst sitt svar…"
+  "quiz.lockedInWho": "{who} har låst sitt svar…",
+  "lobby.bigQr": "Visa QR-koden större",
+  "lobby.scanHint": "Skanna med kameran för att gå med. Tryck för att stänga."
 }

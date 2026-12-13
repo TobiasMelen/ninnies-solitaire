@@ -168,6 +168,9 @@ export class HeartsGame extends TableGame<HeartsState> {
     this.after('next', INTRO_MS + DEAL_MS, () => this.step());
   }
 
+  /** Play in someone else's room (online play for Hearts is on its way). */
+  join(_room: import('../../net/room').GuestRoom, _onLeave: () => void) {}
+
   restart() {
     this.newGame(this.state.seed);
   }

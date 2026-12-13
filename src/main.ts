@@ -535,8 +535,8 @@ $('#quiz-play').addEventListener('click', () =>
 // ───────── joining a game on another phone ─────────
 
 /** Games that can be joined, and the open tables on their tiles while the start screen is up. */
-type Joinable = 'quiz' | 'landscaper';
-const JOINABLE: Joinable[] = ['quiz', 'landscaper'];
+type Joinable = 'quiz' | 'landscaper' | 'spite' | 'hearts';
+const JOINABLE: Joinable[] = ['quiz', 'landscaper', 'spite', 'hearts'];
 const isJoinable = (id: string | null): id is Joinable => JOINABLE.includes(id as Joinable);
 let stopBrowsing: (() => void)[] = [];
 

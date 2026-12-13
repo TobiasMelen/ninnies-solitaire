@@ -1115,6 +1115,28 @@ html.large-print [data-deck='pips'] {
 .hearts-seat.clean .pts {
   display: none;
 }
+/* A person at the table (played together): their name where an animal's emoji would be. */
+.hearts-seat .emo.name {
+  max-width: 7em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 700 13px/1.3 system-ui, sans-serif;
+}
+/* Who's playing covers the whole table: cards, seat badges and the pass bar. */
+.hearts-root .lobby {
+  z-index: 2000;
+}
+.hearts-pawn {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  font-size: 22px;
+  line-height: 1;
+  color: #222;
+}
+.hearts-pawn.red {
+  color: #c62f3e;
+}
 .hearts-seat.clean {
   padding-right: 6px;
 }
@@ -1487,6 +1509,41 @@ html.large-print [data-deck='pips'] {
   line-height: 1;
   pointer-events: none;
   transition: box-shadow 200ms ease, background-color 200ms ease;
+}
+/* A person across the table (played together): their name beside the face. */
+.spite-avatar[data-name]:not([data-name=''])::after {
+  content: attr(data-name);
+  position: absolute;
+  right: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+/* Waiting for players: an empty table behind the lobby. */
+.spite-waiting .card,
+.spite-waiting .spite-count {
+  visibility: hidden;
+}
+/* The lobby's seat markers: a little card back each (yours blue, across the table red). */
+.spite-pawn {
+  display: block;
+  width: 19px;
+  height: 26px;
+  margin: 0 auto;
+  border-radius: 4px;
+  border: 2px solid #fff;
+  background: #2f5fa8;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+.spite-pawn.foe {
+  background: #a83a3a;
 }
 .spite-avatar.turn {
   background: rgba(0, 0, 0, 0.55);
@@ -3904,26 +3961,37 @@ span.lobby-chip {
   stroke: #160d06;
   stroke-width: 0.55;
 }
+/* Choosing where to go: the board steps back, and the spaces you can reach stand out in their own
+   colours, ringed in bright gold. */
+.qz-board {
+  transition: filter 400ms ease;
+}
+.qz-svg.choosing .qz-board {
+  filter: brightness(0.42) saturate(0.6);
+}
 .qz-opts .qz-opt {
-  fill: rgba(255, 236, 170, 0.18);
-  stroke: #ffe08a;
-  stroke-width: 1.3;
+  stroke: #ffe58f;
+  stroke-width: 2.2;
   stroke-linejoin: round;
-  filter: drop-shadow(0 0 1.6px rgba(255, 214, 110, 0.8));
-  animation: qz-beckon 1.6s ease-in-out infinite alternate;
+  filter: drop-shadow(0 0 3px rgba(255, 220, 120, 0.95));
+  animation: qz-beckon 1.2s ease-in-out infinite alternate;
 }
 .qz-opts.tap .qz-opt {
   cursor: pointer;
 }
 @keyframes qz-beckon {
   from {
-    fill: rgba(255, 236, 170, 0.05);
-    stroke-opacity: 0.55;
+    stroke-opacity: 0.65;
+    stroke-width: 1.6;
   }
   to {
-    fill: rgba(255, 236, 170, 0.2);
-    stroke-opacity: 0.9;
+    stroke-opacity: 1;
+    stroke-width: 2.6;
   }
+}
+/* The Hint Bunny sits this game out: it has nothing to hint, and the table needs the room. */
+#board:has(> .quiz-root:not([hidden])) .bunny {
+  display: none;
 }
 .qz-token {
   transition: transform 240ms cubic-bezier(0.3, 0.7, 0.4, 1);
@@ -4099,7 +4167,6 @@ span.lobby-chip {
   height: var(--size);
   margin: 5px;
   transform-style: preserve-3d;
-  transform: rotateX(-16deg) rotateY(22deg);
 }
 .qz-bounce.rolling {
   animation: qz-bounce 1500ms cubic-bezier(0.3, 0.6, 0.4, 1);
@@ -4207,7 +4274,7 @@ span.lobby-chip {
 }
 .qz-q {
   width: min(460px, 100%);
-  max-height: min(64vh, 560px);
+  max-height: min(80vh, 640px);
   overflow-y: auto;
   border-radius: 20px;
   background:
@@ -4388,36 +4455,56 @@ span.lobby-chip {
     translate: -3px 0;
   }
 }
-.qz-answering {
-  margin: 10px 0 0;
+/* One line that's always there (who's answering, locked in, how it went), so nothing moves. */
+.qz-status {
+  display: grid;
+  place-items: center;
+  min-height: 2.4em;
+  margin: 8px 0 0;
   text-align: center;
   font-size: 0.85rem;
+  line-height: 1.25;
+}
+.qz-status span {
   opacity: 0.7;
+  animation: qz-swap 380ms ease both;
 }
-.qz-answering:empty {
-  display: none;
+.qz-status .right,
+.qz-status .wrong {
+  opacity: 1;
+  font-family: var(--display);
+  font-size: 1.05rem;
 }
-/* Room for how it went opens slowly while the answer's held back; then it fades in. */
-.qz-after {
+.qz-status .right {
+  color: #2b7d45;
+}
+.qz-status .wrong {
+  color: #9e2c27;
+}
+@keyframes qz-swap {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+/* The explanation's room opens (to its measured height) while the answer's held back. */
+.qz-why {
   height: 0;
   overflow: hidden;
-  transition: height 1.8s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: height 520ms cubic-bezier(0.4, 0, 0.2, 1);
 }
-.qz-after:not(.shown) > * {
+.qz-why p {
+  margin: 0;
+  padding-top: 2px;
+  font-family: Georgia, serif;
+  font-style: italic;
+  font-size: 0.9rem;
+  line-height: 1.4;
   opacity: 0;
-  translate: 0 6px;
+  transition: opacity 500ms ease 150ms;
 }
-.qz-after > * {
-  transition:
-    opacity 500ms ease,
-    translate 500ms ease;
-}
-.qz-after.shown > * {
-  opacity: 1;
-  translate: 0 0;
-}
-.qz-after.shown > :nth-child(2) {
-  transition-delay: 250ms;
+.qz-why.shown p {
+  opacity: 0.8;
 }
 .qz-choices button.locked {
   background: #fff3cf;
@@ -4435,27 +4522,6 @@ span.lobby-chip {
       inset 0 0 0 2px #c99a3c,
       0 0 0 6px rgba(201, 154, 60, 0.12);
   }
-}
-.qz-after .right,
-.qz-after .wrong {
-  margin: 12px 0 0;
-  font-family: var(--display);
-  font-size: 1.05rem;
-  text-align: center;
-}
-.qz-after .right {
-  color: #2b7d45;
-}
-.qz-after .wrong {
-  color: #9e2c27;
-}
-.qz-why {
-  margin: 6px 0 0;
-  font-family: Georgia, serif;
-  font-style: italic;
-  font-size: 0.9rem;
-  line-height: 1.4;
-  opacity: 0.8;
 }
 
 /* The winner's confetti. */
@@ -4507,4 +4573,48 @@ span.lobby-chip {
     max-height: calc(100% - 4px);
     transform: translateX(calc(100% + 24px));
   }
+}
+
+/* The lobby's QR code, opened up big enough to scan across the table. */
+.lobby-card {
+  position: relative;
+}
+.lobby-bigqr {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px;
+  border-radius: inherit;
+  background: var(--sheet-bg, #f4ead2);
+  text-align: center;
+  cursor: pointer;
+}
+.lobby-card.qr-big .lobby-bigqr {
+  display: flex;
+  animation: ls-lineup-in 200ms ease both;
+}
+.lobby-bigqr-code {
+  width: min(78vw, 300px);
+  aspect-ratio: 1;
+}
+.lobby-bigqr-code svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 10px;
+}
+.lobby-bigqr b {
+  font-family: var(--display);
+  font-size: 1.2rem;
+}
+.lobby-bigqr small {
+  opacity: 0.7;
+}
+.lobby-add.one {
+  grid-template-columns: 1fr;
 }

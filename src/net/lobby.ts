@@ -32,6 +32,13 @@ export interface LobbyConfig {
   tip?: string;
   /** A room already open from the last game, to carry on with. */
   room?: HostRoom | null;
+  /**
+   * A table of a fixed size: the seats are always there (computer players until people take
+   * them), nobody is added or removed, and a guest taken out is replaced by a computer player.
+   */
+  fixed?: boolean;
+  /** Friends taking turns on this phone (off for games with hidden hands). */
+  phone?: boolean;
   /** Seats changed (the table behind may want to show them). */
   onChange?(seats: Seat[]): void;
   onStart(seats: Seat[], room: HostRoom | null): void;
@@ -71,6 +78,7 @@ export class Lobby {
     this.seats = cfg.seats.map((s) => (s.kind === 'me' ? { ...s, name: myName() } : { ...s }));
     this.room = cfg.room ?? new HostRoom(cfg.game, this.seats, cfg.max);
     this.room.seats = this.seats;
+    if (cfg.fixed) this.room.fixed = (seats) => cfg.newAi(seats);
     this.room.list(true);
     this.room.onSeats = () => {
       this.seats = this.room.seats;
@@ -105,6 +113,11 @@ export class Lobby {
         return this.start();
       case 'share':
         void navigator.share?.({ title: this.cfg.title, url: joinUrl(this.cfg.game, this.room.code) }).catch(() => {});
+        return;
+      case 'qr':
+        // The QR code, big enough to scan from across the table (tap again to put it away).
+        this.el.querySelector('.lobby-card')!.classList.toggle('qr-big');
+        sfx.ui();
         return;
       case 'style':
         if (this.cfg.nextStyle) this.seats[i] = this.cfg.nextStyle(seat);
@@ -165,7 +178,7 @@ export class Lobby {
 
   private row(seat: Seat, i: number) {
     const pawn = `<span class="lobby-pawn">${this.cfg.pawn(i)}</span>`;
-    const remove = i > 0 && this.seats.length > 2 ? `<button type="button" class="lobby-remove" data-act="remove" data-seat="${i}" aria-label="${t('lobby.remove')}">×</button>` : '';
+    const remove = i > 0 && (this.cfg.fixed ? seat.kind === 'online' : this.seats.length > 2) ? `<button type="button" class="lobby-remove" data-act="remove" data-seat="${i}" aria-label="${t('lobby.remove')}">×</button>` : '';
     let who: string;
     let chip = '';
     if (seat.kind === 'ai') {
@@ -189,21 +202,25 @@ export class Lobby {
     const keep = focused ? { seat: focused.dataset.seat, at: focused.selectionStart } : null;
     const n = this.seats.length;
     const room = this.room;
-    const full = n >= this.cfg.max;
+    const full = this.cfg.fixed ? !this.seats.some((s) => s.kind === 'ai') : n >= this.cfg.max;
+    const big = this.el.querySelector('.lobby-card.qr-big') !== null;
     this.el.classList.toggle('still', !this.first);
     this.first = false;
     const share = `<div class="lobby-share${room.up ? '' : ' down'}" style="--i:0">
-        <button type="button" class="lobby-qr" data-act="share" aria-label="${t('lobby.shareLink')}">${qrSvg(joinUrl(this.cfg.game, room.code))}</button>
+        <button type="button" class="lobby-qr" data-act="qr" aria-label="${t('lobby.bigQr')}">${qrSvg(joinUrl(this.cfg.game, room.code))}</button>
         <div class="lobby-open"><b class="lobby-table">${tableName(this.seats[0]?.name ?? '')}</b>
-        <small>${room.up ? (full ? t('lobby.full') : t('lobby.open')) : t('lobby.offline')}</small></div></div>`;
-    this.el.innerHTML = `<div class="lobby-card"><h2>${this.cfg.title}</h2>${share}
+        <small>${room.up ? (full ? t('lobby.full') : t('lobby.open')) : t('lobby.offline')}</small></div></div>
+        <div class="lobby-bigqr" data-act="qr"><div class="lobby-bigqr-code">${qrSvg(joinUrl(this.cfg.game, room.code))}</div>
+        <b>${tableName(this.seats[0]?.name ?? '')}</b><small>${t('lobby.scanHint')}</small>
+        ${'share' in navigator ? `<button type="button" class="lobby-chip" data-act="share">${t('lobby.shareLink')}</button>` : ''}</div>`;
+    this.el.innerHTML = `<div class="lobby-card${big ? ' qr-big' : ''}"><h2>${this.cfg.title}</h2>${share}
       <ol>${this.seats.map((s, i) => this.row(s, i)).join('')}</ol>
       ${
-        full
+        n >= this.cfg.max || this.cfg.fixed
           ? ''
-          : `<div class="lobby-add" style="--i:${n}">
+          : `<div class="lobby-add${this.cfg.phone === false ? ' one' : ''}" style="--i:${n}">
         <button type="button" data-act="ai">+ ${t('lobby.addAi')}</button>
-        <button type="button" data-act="phone">+ ${t('lobby.addPhone')}</button></div>`
+        ${this.cfg.phone === false ? '' : `<button type="button" data-act="phone">+ ${t('lobby.addPhone')}</button>`}</div>`
       }
       ${this.cfg.tip ? `<p class="lobby-tip" style="--i:${n}">${this.cfg.tip}</p>` : ''}
       <button type="button" class="btn primary" data-act="start" style="--i:${n + 1}">${t('lobby.start')}</button></div>`;

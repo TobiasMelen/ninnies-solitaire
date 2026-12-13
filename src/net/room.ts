@@ -99,6 +99,13 @@ export class HostRoom {
   private beat: number;
   private v = 0;
 
+  /**
+   * Tables of a fixed size (Hearts' four, Spite & Malice's two) seat newcomers in a computer
+   * player's place instead of adding a seat; `fixed` gives a computer player back for a guest
+   * who's taken out.
+   */
+  fixed: ((seats: Seat[]) => Seat) | null = null;
+
   constructor(
     readonly game: GameId,
     public seats: Seat[],
@@ -117,7 +124,8 @@ export class HostRoom {
     if (!on) return;
     this.stopOffer = offer(
       `lobbies/${this.game}`,
-      (): Listing => ({ code: this.code, game: this.game, host: this.seats[0]?.name || '', players: this.seats.length, max: this.max, at: Date.now() }),
+      // A fixed table counts its people (the computer players' seats are free).
+      (): Listing => ({ code: this.code, game: this.game, host: this.seats[0]?.name || '', players: this.fixed ? this.seats.filter((s) => s.kind !== 'ai').length : this.seats.length, max: this.max, at: Date.now() }),
       (up) => {
         if (up === this.up) return;
         this.up = up;
@@ -138,7 +146,8 @@ export class HostRoom {
   remove(seat: number) {
     const client = this.seats[seat]?.client;
     if (client) this.gone.add(client);
-    this.seats.splice(seat, 1);
+    if (this.fixed) this.seats[seat] = this.fixed(this.seats);
+    else this.seats.splice(seat, 1);
   }
 
   private join(m: { id?: unknown; name?: unknown }) {
@@ -156,9 +165,13 @@ export class HostRoom {
     if (seat >= 0) {
       this.seats[seat] = { ...this.seats[seat], name: cleanName(m.name) || this.seats[seat].name };
       this.onSeats?.();
-    } else if (!this.started && !this.gone.has(id) && this.seats.length < this.max) {
-      this.seats.push({ kind: 'online', name: cleanName(m.name) || 'Guest', client: id });
-      this.onSeats?.();
+    } else if (!this.started && !this.gone.has(id)) {
+      const guest: Seat = { kind: 'online', name: cleanName(m.name) || 'Guest', client: id };
+      // A fixed table: take the last computer player's seat.
+      const ai = this.fixed ? this.seats.map((s, i) => (s.kind === 'ai' && i > 0 ? i : -1)).filter((i) => i >= 0).pop() : undefined;
+      if (ai !== undefined) this.seats[ai] = guest;
+      else if (!this.fixed && this.seats.length < this.max) this.seats.push(guest);
+      if (ai !== undefined || (!this.fixed && this.seats.at(-1) === guest)) this.onSeats?.();
     }
     this.publish();
   }

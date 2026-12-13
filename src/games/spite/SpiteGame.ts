@@ -7,6 +7,8 @@ import { haptic, sfx, unlockAudio } from '../../ui/feedback';
 import { flash } from '../../ui/fx';
 import { CardDrag, fanHand } from '../../ui/hand';
 import { settings } from '../../ui/settings';
+import { GuestLobby, Lobby, esc } from '../../net/lobby';
+import { type GuestRoom, HostRoom, type RoomMsg, type Seat as TableSeat } from '../../net/room';
 import { ADVISOR, type Level, SKILL, bestPileFor, chooseBuild, chooseDiscard } from './ai';
 import {
   BUILD_PILES,
@@ -19,12 +21,20 @@ import {
   apply,
   canBuild,
   fits,
+  hidden,
+  hideFrom,
+  legal,
   needs,
   newGame,
+  seen,
   sourceCard,
 } from './rules';
 
 const SAVE_KEY = 'ninnies.spite.save.v1';
+/** The lobby's level chip (0, 1, 2) for each level. */
+const LEVELS: Level[] = ['easy', 'medium', 'hard'];
+/** A guest's game in memory (its room code), so the start screen can offer to go back to it. */
+let liveGuest: string | null = null;
 /** Each difficulty is a different animal: Bear is easy, Fox medium, Owl hard. */
 const foe = (key: Key, emoji: string) => ({
   emoji,
@@ -113,6 +123,20 @@ export class SpiteGame extends TableGame<SpiteState> {
   /** Snapshots of your plays this turn; ending the turn (a discard) makes them final. */
   private history: SpiteState[] = [];
 
+  /** Who's playing, before the game starts. */
+  private lobby: Lobby | null = null;
+  /** Hosting: the room the guest plays in (none for a game against the computer). */
+  private room: HostRoom | null = null;
+  /** Guesting: the room, and the lobby shown until the host starts. Seat 0 is always you, see `seen`. */
+  private guest: GuestRoom | null = null;
+  private guestLobby: GuestLobby | null = null;
+  /** A guest's move is on its way to the host (no more taps until the host has it). */
+  private sent = false;
+  /** The host's latest snapshot, waiting for the moment on screen to finish. */
+  private incoming: SpiteState | null = null;
+  /** The result has been shown (a guest's late snapshots don't show it again). */
+  private ended = false;
+
   private buildSlots: HTMLElement[] = [];
   private stockSlot: HTMLElement;
   private mySlots: { goal: HTMLElement; discards: HTMLElement[]; count: HTMLElement };
@@ -166,9 +190,16 @@ export class SpiteGame extends TableGame<SpiteState> {
   }
 
   static saved(): string | null {
+    if (liveGuest) return t('lobby.guestStatus');
     const s = store.get<SpiteState>(SAVE_KEY);
     if (!s || s.winner !== null || s.stalemate) return null;
-    return t('spite.saved', { mine: s.seats[0].goal.length, foe: FOES[s.level ?? 'easy'].emoji, theirs: s.seats[1].goal.length });
+    const p = s.players?.[1];
+    const foe = p && p.kind !== 'ai' ? p.name : FOES[s.level ?? 'easy'].emoji;
+    return t('spite.saved', { mine: s.seats[0].goal.length, foe, theirs: s.seats[1].goal.length });
+  }
+
+  get active() {
+    return Boolean(this.state) || Boolean(this.guest);
   }
 
   /** The level of the saved (or current) game, for the start screen. */
@@ -180,29 +211,263 @@ export class SpiteGame extends TableGame<SpiteState> {
     return FOES[this.level];
   }
 
-  status() {
-    const s = this.state;
-    return t('spite.status', { mine: s.seats[0].goal.length, foe: this.foe.emoji, theirs: s.seats[1].goal.length });
+  // ───────────────────────── who plays where ─────────────────────────
+  // Seat 0 is always the player on this phone: the host's own seat, or (for a guest) the guest's,
+  // since a guest's state is the host's turned round (see `seen`). Seat 1 is across the table.
+
+  /** The opponent is a person (on their own phone), not the computer. */
+  private get versus() {
+    const p = this.state?.players?.[1];
+    return !!p && p.kind !== 'ai';
   }
 
+  /** Played together: undo is off (the other phone has already seen the play). */
+  private get online() {
+    return !!this.guest || !!this.room || !!this.state?.players?.some((x) => x.kind === 'online');
+  }
+
+  /** The opponent as a picture: the computer's animal, or a face for a person. */
+  private foeIcon() {
+    return this.versus ? '🙂' : this.foe.emoji;
+  }
+
+  /** The opponent by name: the computer's animal, or the person's name (plain text). */
+  private foeName() {
+    return this.versus ? this.state.players![1].name || t('lobby.host') : this.foe.name;
+  }
+
+  /** How the opponent is labelled under their score: their name if a person, else the animal. */
+  private foeLabel() {
+    return this.versus ? esc(this.foeName()) : this.foe.emoji;
+  }
+
+  status() {
+    if (this.guest) return t('lobby.guestStatus');
+    const s = this.state;
+    return t('spite.status', { mine: s.seats[0].goal.length, foe: this.versus ? this.foeName() : this.foe.emoji, theirs: s.seats[1].goal.length });
+  }
+
+  /**
+   * A new game opens on who's playing: you and the computer (at the level picked; its chip
+   * changes it). Anyone who joins from their own phone takes the computer's seat.
+   */
   newGame(level: Level = this.level, seed = randomSeed()) {
+    this.leaveGuest();
     this.stopCascade();
     this.cancelAll();
-    this.state = newGame(seed, { goalSize: goalSize() });
-    this.state.level = level;
+    this.lobby?.close();
+    this.lobby = null;
+    // Keep the room open between games, with the person in it.
+    const keep = this.room;
+    this.room = null;
+    if (keep) keep.started = false;
+    const seats: TableSeat[] = keep?.seats.map((x) => (x.kind === 'ai' ? this.aiSeat(level) : x)) ?? [{ kind: 'me', name: '' }, this.aiSeat(level)];
+    this.state = this.fresh(seed, level, seats);
+    this.resetUi();
+    this.clearSave();
+    this.hooks.event?.('start');
+    this.lobby = new Lobby(this.root, {
+      game: 'spite',
+      title: t('spite.name'),
+      max: 2,
+      fixed: true,
+      phone: false,
+      seats,
+      room: keep,
+      newAi: () => this.aiSeat(this.level),
+      aiText: (x) => {
+        const f = FOES[LEVELS[x.level ?? 0] ?? 'easy'];
+        return { name: `${f.emoji} ${f.name}`, about: t('lobby.addAi') };
+      },
+      pawn: (i) => `<span class="spite-pawn${i ? ' foe' : ''}"></span>`,
+      tip: t('spite.lobbyTip'),
+      onChange: (list) => {
+        const ai = list[1];
+        if (ai?.kind === 'ai') this.state.level = LEVELS[ai.level ?? 0] ?? 'easy';
+        this.state.players = list;
+        this.emitHud();
+        this.render(false);
+      },
+      onStart: (list, room) => this.start(seed, list, room),
+    });
+    // The table behind, waiting to be dealt.
+    this.relayout();
+    this.render(false);
+    this.emitHud();
+  }
+
+  private aiSeat(level: Level): TableSeat {
+    return { kind: 'ai', name: '', level: Math.max(0, LEVELS.indexOf(level)) };
+  }
+
+  private fresh(seed: number, level: Level, seats: TableSeat[]) {
+    const s = newGame(seed, { goalSize: goalSize() });
+    s.level = level;
+    s.players = seats;
+    return s;
+  }
+
+  /** Off we go: deal, with the guest (if someone joined) in the computer's seat. */
+  private start(seed: number, seats: TableSeat[], room: HostRoom | null) {
+    this.lobby = null;
+    const ai = seats[1];
+    const level = ai?.kind === 'ai' ? (LEVELS[ai.level ?? 0] ?? 'easy') : this.level;
+    this.state = this.fresh(seed, level, seats);
+    if (room) {
+      this.room = room;
+      this.state.room = room.code;
+      room.started = true;
+      room.onAct = (p, a) => this.fromGuest(p, a);
+    }
     this.resetUi();
     this.save();
+    this.publish();
     this.relayout();
     this.dealIn();
-    this.hooks.event?.('start');
+  }
+
+  /** Tell the guest how things stand (without the cards they can't see). */
+  private publish() {
+    if (!this.room || !this.state) return;
+    // The guest is always seat 1 (the computer's seat at a table for two).
+    this.room.state = hideFrom(this.state, 1);
+    this.room.publish();
+  }
+
+  /** A guest's player played: check it's a move they may make, then make it. */
+  private fromGuest(p: number, a: unknown) {
+    const s = this.state;
+    const m = s && !this.lobby && p === 1 && this.kind(1) === 'online' ? legal(s, 1, (a as { m?: unknown })?.m) : null;
+    // Not a move after all: the snapshot again, so their phone stops waiting.
+    if (!m) return this.publish();
+    this.perform(1, m);
+  }
+
+  private kind(p: Player) {
+    return this.state?.players?.[p]?.kind ?? (p ? 'ai' : 'me');
+  }
+
+  // ───────────────────────── joining someone else's game ─────────────────────────
+
+  /** Play in someone else's room: their lobby, then the game from your side of the table. */
+  join(room: GuestRoom, onLeave: () => void) {
+    this.lobby?.close();
+    this.lobby = null;
+    this.room?.close();
+    this.room = null;
+    this.stopCascade();
+    this.cancelAll();
+    this.leaveGuest();
+    this.guest = room;
+    liveGuest = room.code;
+    this.state = undefined as unknown as SpiteState;
+    this.resetUi();
+    // An empty table until the host deals.
+    this.root.classList.add('spite-waiting');
+    this.foeEls.avatar.textContent = '🙂';
+    this.foeEls.avatar.dataset.name = '';
+    this.arrow.hidden = true;
+    this.hooks.hud({ stats: [], canUndo: false, hasUndo: false });
+    this.showGuestLobby(onLeave);
+    room.onRoom = (m) => this.fromHost(m, onLeave);
+    room.onLine = (up) => !up && this.state && this.hooks.toast(t('lobby.reconnecting'));
+  }
+
+  private showGuestLobby(onLeave: () => void) {
+    this.guestLobby = new GuestLobby(
+      this.root,
+      this.guest!,
+      (i) => `<span class="spite-pawn${i ? ' foe' : ''}"></span>`,
+      (x) => {
+        const f = FOES[LEVELS[x.level ?? 0] ?? 'easy'];
+        return { name: `${f.emoji} ${f.name}`, about: t('lobby.addAi') };
+      },
+      () => {
+        this.leaveGuest();
+        onLeave();
+      },
+    );
+  }
+
+  private fromHost(m: RoomMsg, onLeave: () => void) {
+    if (m.game !== 'spite') return;
+    if (!m.started || !m.state || (m.you !== 0 && m.you !== 1)) {
+      if (!this.guestLobby) this.showGuestLobby(onLeave);
+      this.guestLobby!.draw(m);
+      return;
+    }
+    const view = seen(m.state as SpiteState, m.you);
+    this.sent = false;
+    // A new game (the first, or the host dealt again; goal piles never grow back): deal it in.
+    const fresh = !this.state || view.seed !== this.state.seed || view.seats.some((x, i) => x.goal.length > this.state.seats[i].goal.length);
+    if (this.guestLobby || fresh) {
+      this.guestLobby?.close();
+      this.guestLobby = null;
+      this.stopCascade();
+      this.cancelAll();
+      this.incoming = null;
+      this.state = view;
+      this.resetUi();
+      this.hooks.event?.('start');
+      this.relayout();
+      this.dealIn();
+      return;
+    }
+    this.incoming = view;
+    if (!this.paused && !this.starting && !this.completing && !this.cascade) this.step();
+  }
+
+  /** The host's snapshot replaces what's on screen: show what they did since. */
+  private take(next: SpiteState) {
+    const before = this.state;
+    this.state = next;
+    if (before.turn === 0 && next.turn === 0) return; // your own play, confirmed
+    this.selected = null;
+    if (before.turn !== 1) return;
+    const onTable = (x: SpiteState) => x.builds.flat().length + x.spent.length;
+    if (onTable(next) > onTable(before)) sfx.move(1, 0.14);
+    if (next.turn === 0) {
+      sfx.drop();
+      if (next.seats[0].hand.length > before.seats[0].hand.length) sfx.draw(next.seats[0].hand.length - before.seats[0].hand.length, 0.35);
+    }
+    // A centre pile they finished: hold it up for a moment, as their phone did.
+    const pile = before.builds.findIndex((b, i) => b.length >= 8 && next.builds[i].length < b.length);
+    if (pile >= 0 && next.spent.length >= before.spent.length + 12) {
+      this.completing = { pile, cards: next.spent.slice(-12) };
+      this.after('chime', 250, () => sfx.complete());
+      this.after('hold', 1100, () => {
+        this.completing = null;
+        sfx.undo();
+        this.render();
+        this.after('next', 450, () => this.step());
+      });
+    }
+  }
+
+  private leaveGuest() {
+    liveGuest = null;
+    this.guest?.close();
+    this.guest = null;
+    this.guestLobby?.close();
+    this.guestLobby = null;
+    this.sent = false;
+    this.incoming = null;
+  }
+
+  protected save() {
+    if (!this.guest && !this.lobby) super.save();
+  }
+
+  protected clearSave() {
+    if (!this.guest) super.clearSave();
   }
 
   restart() {
-    this.newGame(this.level, this.state.seed);
+    if (!this.guest) this.newGame(this.level, this.state.seed);
   }
 
   again() {
-    this.newGame(this.level);
+    if (!this.guest) this.newGame(this.level);
   }
 
   refresh() {
@@ -212,7 +477,7 @@ export class SpiteGame extends TableGame<SpiteState> {
   /** Take back a play made this turn. Discarding ends the turn, so that can't be undone. */
   undo() {
     const s = this.state;
-    if (!s || s.turn !== 0 || this.completing || this.starting || !this.history.length) return;
+    if (!s || this.online || s.turn !== 0 || this.completing || this.starting || !this.history.length) return;
     this.state = this.history.pop()!;
     this.selected = null;
     sfx.undo();
@@ -232,7 +497,7 @@ export class SpiteGame extends TableGame<SpiteState> {
 
   hint() {
     const s = this.state;
-    if (!s || s.turn !== 0 || s.winner !== null || this.cascade || this.starting) {
+    if (!s || this.lobby || s.turn !== 0 || s.winner !== null || this.cascade || this.starting) {
       this.hooks.toast(t('hearts.waitTurn'));
       return;
     }
@@ -263,6 +528,15 @@ export class SpiteGame extends TableGame<SpiteState> {
 
   protected onResume() {
     this.resetUi();
+    // Reopen the room under the same code: a guest still on the page finds their way back.
+    const s = this.state;
+    if (s.room && s.players?.some((x) => x.kind === 'online')) {
+      this.room = new HostRoom('spite', s.players, 2, s.room);
+      this.room.started = true;
+      this.room.list(false);
+      this.room.onAct = (p, a) => this.fromGuest(p, a);
+      this.publish();
+    }
   }
 
   /** Pausing mid-moment: finish it now so the game resumes cleanly from the state alone. */
@@ -275,12 +549,22 @@ export class SpiteGame extends TableGame<SpiteState> {
 
   protected step() {
     this.cancel('next');
+    if (!this.state || this.paused || this.cascade || this.starting || this.completing || this.lobby) return;
+    if (this.incoming) {
+      const next = this.incoming;
+      this.incoming = null;
+      this.take(next);
+      if (this.completing) {
+        this.emitHud();
+        return this.render();
+      }
+    }
     const s = this.state;
-    if (!s || this.paused || this.cascade || this.starting || this.completing) return;
     this.emitHud();
     this.render();
-    if (s.winner !== null || s.stalemate) return this.finish();
-    if (s.turn !== 0) this.after('next', this.speed(), () => this.foeMove());
+    if (s.winner !== null || s.stalemate) return this.guest && this.ended ? undefined : this.finish();
+    // Only the computer is played here; a person plays from their own phone.
+    if (s.turn !== 0 && !this.guest && this.kind(1) === 'ai') this.after('next', this.speed(), () => this.foeMove());
   }
 
   /** One opponent action at a time: lift the card, then play it. */
@@ -302,7 +586,13 @@ export class SpiteGame extends TableGame<SpiteState> {
 
   private perform(p: Player, m: Move) {
     const s = this.state;
-    if (p === 0 && m.t === 'build') this.history.push(structuredClone(s));
+    if (this.guest) {
+      // A guest's play goes to the host; it shows here straight away, and the host's answer confirms it.
+      if (p !== 0 || this.sent) return;
+      this.sent = true;
+      this.guest.act({ m });
+    }
+    if (p === 0 && m.t === 'build' && !this.online) this.history.push(structuredClone(s));
     else if (p === 0) this.history = [];
     const goalBefore = s.seats[p].goal.length;
     const pileCards = m.t === 'build' ? [...s.builds[m.pile]] : [];
@@ -310,6 +600,7 @@ export class SpiteGame extends TableGame<SpiteState> {
     const hands = s.seats.map((x) => x.hand.length);
     const fromHand = m.t === 'discard' || (m.t === 'build' && m.source.from === 'hand');
     const { cleared, goal } = apply(s, p, m);
+    if (this.guest) unseen(s);
     this.selected = null;
     // Cards drawn by this move: a refill after playing out the hand, or the next player's draw.
     const drawer = s.turn;
@@ -332,6 +623,7 @@ export class SpiteGame extends TableGame<SpiteState> {
         // Hold the finished pile (with its 12 on top) before sweeping it away.
         this.completing = { pile: m.pile, cards: [...pileCards, moving] };
         this.save();
+        this.publish();
         this.emitHud();
         this.render();
         this.after('chime', 250, () => sfx.complete());
@@ -347,18 +639,22 @@ export class SpiteGame extends TableGame<SpiteState> {
       sfx.drop();
     }
     this.save();
+    this.publish();
     this.step();
   }
 
   private finish() {
     const s = this.state;
     this.clearSave();
+    this.ended = true;
     const won = s.winner === 0;
     const result = {
-      title: s.stalemate ? t('spite.stalemate') : won ? t('win.won') : `${this.foe.emoji} ${t('spite.wins', { who: this.foe.name })}`,
+      title: s.stalemate ? t('spite.stalemate') : won ? t('win.won') : `${this.foeIcon()} ${t('spite.wins', { who: this.foeName() })}`,
       line: t('spite.resultLine', { n: s.options.goalSize }),
-      stats: s.seats.map((seat, i) => ({ label: i === 0 ? t('spite.youLeft') : t('spite.foeLeft', { who: this.foe.emoji }), value: String(seat.goal.length) })),
+      stats: s.seats.map((seat, i) => ({ label: i === 0 ? t('spite.youLeft') : t('spite.foeLeft', { who: this.foeLabel() }), value: String(seat.goal.length) })),
       celebrate: won,
+      // Only the host deals again; a guest waits for them.
+      again: this.guest ? t('spite.backToTable') : undefined,
     };
     if (won) {
       sfx.win();
@@ -375,17 +671,19 @@ export class SpiteGame extends TableGame<SpiteState> {
     this.selected = null;
     this.completing = null;
     this.foeLift = null;
+    this.ended = false;
+    this.sent = false;
   }
 
   protected emitHud() {
     const s = this.state;
     if (!s) return;
     const stats: HudStat[] = s.seats.map((seat, i) => ({
-      label: i === 0 ? t('you') : this.foe.emoji,
+      label: i === 0 ? t('you') : this.foeLabel(),
       value: String(seat.goal.length),
-      hot: s.turn === i && !this.starting,
+      hot: s.turn === i && !this.starting && !this.lobby,
     }));
-    this.hooks.hud({ stats, canUndo: s.turn === 0 && this.history.length > 0, hasUndo: true });
+    this.hooks.hud({ stats, canUndo: !this.online && s.turn === 0 && this.history.length > 0, hasUndo: !this.online });
   }
 
   // ───────────────────────── input: tap or drag ─────────────────────────
@@ -406,15 +704,15 @@ export class SpiteGame extends TableGame<SpiteState> {
   private onDown(e: PointerEvent) {
     unlockAudio();
     const s = this.state;
-    if (!s || this.cascade || s.winner !== null || this.starting || this.drag.active) return;
+    if (!s || this.lobby || this.cascade || s.winner !== null || this.starting || this.drag.active) return;
     const spot = this.spotAt(e.target);
     if (!spot) return this.select(null);
     e.preventDefault();
     if (s.turn !== 0) {
-      this.hooks.toast(t('spite.foePlaying', { who: this.foe.emoji }));
+      this.hooks.toast(t('spite.foePlaying', { who: this.versus ? this.foeName() : this.foe.emoji }));
       return;
     }
-    if (this.completing) return;
+    if (this.completing || this.sent) return;
 
     // With a card selected, tapping a centre pile or your own pile plays it there.
     if (this.selected) {
@@ -584,6 +882,17 @@ export class SpiteGame extends TableGame<SpiteState> {
     const L = this.L;
     const cs = L.centerScale;
     this.where.clear();
+    // Waiting for players: the deck sits on the table, ready to deal.
+    this.root.classList.toggle('spite-waiting', !!this.lobby);
+    if (this.lobby) {
+      this.stackAll(animate);
+      this.foeEls.avatar.textContent = this.foeIcon();
+      this.foeEls.avatar.dataset.name = this.versus ? this.foeName() : '';
+      this.foeEls.avatar.classList.remove('turn');
+      this.helpEl.textContent = '';
+      this.arrow.hidden = true;
+      return;
+    }
     const delays = this.delays;
     this.delays = null;
     const put = (card: SpiteCard, spot: Spot, p: Placement) => {
@@ -651,7 +960,8 @@ export class SpiteGame extends TableGame<SpiteState> {
         put(c, { at: 'stock' }, { x: g.hand.x + i * g.hand.dx, y: g.hand.y - off * off * dip, z: 1100 + i, faceUp: false, scale: g.hand.scale, rotate: -off * 8 });
       }
     });
-    this.foeEls.avatar.textContent = this.foe.emoji;
+    this.foeEls.avatar.textContent = this.foeIcon();
+    this.foeEls.avatar.dataset.name = this.versus ? this.foeName() : '';
     this.foeEls.avatar.classList.toggle('turn', s.turn === 1 && !this.starting);
     this.foeEls.count.textContent = String(foe.goal.length);
     // A goal or pile card an opponent is about to play glows where it lies.
@@ -723,11 +1033,7 @@ export class SpiteGame extends TableGame<SpiteState> {
     if (!this.L) this.relayout();
     if (!this.L) return;
     const s = this.state;
-    const all = [...s.stock, ...s.seats.flatMap((x) => [...x.goal, ...x.hand])];
-    for (const c of all) {
-      this.layer.sync(c);
-      this.layer.place(c.id, { x: this.L.centerX[0], y: this.L.centerY, z: 10, faceUp: false, scale: this.L.centerScale }, false);
-    }
+    this.stackAll(false);
     void this.root.offsetWidth;
     const step = s.seats.length > 2 ? 18 : 26;
     const delays = new Map<number, number>();
@@ -749,6 +1055,17 @@ export class SpiteGame extends TableGame<SpiteState> {
     this.after('deal', t + 700, () => {
       this.starting = false;
       this.step();
+    });
+  }
+
+  /** Every card face down on the draw pile. */
+  private stackAll(animate: boolean) {
+    const s = this.state;
+    const all = [...s.stock, ...s.spent, ...s.builds.flat(), ...s.seats.flatMap((x) => [...x.goal, ...x.discards.flat(), ...x.hand])];
+    all.forEach((c, i) => {
+      this.layer.sync(c);
+      this.layer.place(c.id, { x: this.L.centerX[0], y: this.L.centerY - Math.min(i, 3), z: 10 + i, faceUp: false, scale: this.L.centerScale }, animate);
+      this.layer.els.get(c.id)!.classList.remove('picked', 'can-play', 'done');
     });
   }
 
@@ -781,6 +1098,17 @@ export class SpiteGame extends TableGame<SpiteState> {
     this.root.appendChild(e);
     return e;
   }
+}
+
+/**
+ * After a guest's own play, shown before the host confirms it: cards it can't know yet (drawn
+ * after playing out the hand, the goal card turned up) wait on the draw pile or face down.
+ */
+function unseen(s: SpiteState) {
+  const me = s.seats[0];
+  me.hand = me.hand.filter((c) => !hidden(c));
+  const top = me.goal.at(-1);
+  if (top && hidden(top)) top.faceUp = false;
 }
 
 const sameSource = (a: Source | null, b: Source) =>

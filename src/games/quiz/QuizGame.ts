@@ -766,7 +766,6 @@ export class QuizGame extends TableGame<QuizState> {
     this.renderOptions();
     this.renderPanel();
     this.renderCard();
-    this.liftBunny();
     this.aim(!animate);
     // A new turn: say whose.
     // The phone passing between players on it: say whose turn it is.
@@ -774,17 +773,6 @@ export class QuizGame extends TableGame<QuizState> {
       this.announced = s.turn;
       if (this.here() > 1 && this.mine(s.turn)) this.banner(t('lobby.turnOf', { name: this.name(s.turn) }), s.turn);
     }
-  }
-
-  /** Seat the Hint Bunny on top of the panel when it runs along the bottom (not beside the wheel). */
-  private liftBunny() {
-    const host = this.root.parentElement?.style;
-    // Above the question card while it's up (its place, not where it is mid-slide).
-    const q = this.card.querySelector<HTMLElement>('.qz-q')!;
-    const top = this.card.classList.contains('open') && this.card.offsetLeft < this.root.clientWidth / 3 ? this.card.offsetTop + q.offsetTop - this.cardGrow : this.panel.offsetTop;
-    const below = this.root.clientHeight - top + (top === this.panel.offsetTop ? -6 : 4);
-    if (this.panel.offsetLeft > this.root.clientWidth / 2 || !this.state) host?.removeProperty('--bunny-lift');
-    else host?.setProperty('--bunny-lift', `${Math.round(below)}px`);
   }
 
   private renderTokens(animate: boolean) {
@@ -863,6 +851,8 @@ export class QuizGame extends TableGame<QuizState> {
     if (this.optsEl.dataset.key === key) return;
     this.optsEl.dataset.key = key;
     this.optsEl.classList.toggle('tap', show && this.mine(s.turn));
+    // The rest of the board steps back while you choose.
+    this.svg.classList.toggle('choosing', show);
     this.optsEl.innerHTML = show ? Object.keys(s.options).map((n) => highlightSvg(Number(n))).join('') : '';
   }
 
@@ -878,6 +868,7 @@ export class QuizGame extends TableGame<QuizState> {
     P.classList.toggle('dealing', this.dealing);
     if (this.dealing || !s) {
       medal.innerHTML = '';
+      medal.dataset.key = '';
       name.textContent = this.dealing ? t('quiz.dealing') : '';
       line.innerHTML = this.dealing ? '<span class="lobby-dots"></span>' : '';
       die.disabled = true;
@@ -943,7 +934,7 @@ export class QuizGame extends TableGame<QuizState> {
         q.innerHTML = s.q
           ? `${head}<p class="qz-text">${esc(s.q.text)}</p>
             <div class="qz-choices">${s.q.choices.map((choice, i) => `<button type="button" data-i="${i}"><i>${LETTERS[i]}</i><span>${esc(choice)}</span></button>`).join('')}</div>
-            <p class="qz-answering"></p><div class="qz-after"></div>`
+            <p class="qz-status"></p><div class="qz-why"><p></p></div>`
           : `${head}<p class="qz-text qz-loading"><span class="lobby-dots"></span></p>`;
       }
     }
@@ -962,41 +953,59 @@ export class QuizGame extends TableGame<QuizState> {
         b.classList.toggle('wrong', out && i === s.chose && i !== s.q!.answer);
         b.classList.toggle('dim', out && i !== s.q!.answer && i !== s.chose);
       });
-      const answering = q.querySelector<HTMLElement>('.qz-answering');
-      if (answering) answering.innerHTML = waiting ? (mine && this.here() <= 1 ? t('quiz.lockedIn') : t('quiz.lockedInWho', { who: this.name(s.turn) })) : !mine && !reveal ? t('quiz.answering', { who: this.name(s.turn) }) : '';
-      q.querySelector('.qz-after')?.classList.toggle('shown', out);
+      // One line that's always there, so nothing below it moves: who's answering, locked in, how it went.
+      const status = q.querySelector<HTMLElement>('.qz-status');
+      if (status) {
+        const right = s.chose === s.q.answer;
+        const text = out
+          ? right
+            ? s.final
+              ? t('quiz.winner')
+              : s.won
+                ? t('quiz.wonSlice', { cat: catName(cat) })
+                : t('quiz.right')
+            : t('quiz.wrongWas', { answer: esc(s.q.choices[s.q.answer]) })
+          : waiting
+            ? mine && this.here() <= 1
+              ? t('quiz.lockedIn')
+              : t('quiz.lockedInWho', { who: this.name(s.turn) })
+            : !mine
+              ? t('quiz.answering', { who: this.name(s.turn) })
+              : '';
+        const cls = out ? (right ? 'right' : 'wrong') : '';
+        if (status.dataset.text !== text) {
+          status.dataset.text = text;
+          status.innerHTML = `<span class="${cls}">${text}</span>`;
+        }
+      }
+      q.querySelector('.qz-why')?.classList.toggle('shown', out);
     }
     if (!c.classList.contains('open')) {
       c.classList.add('open');
-      this.liftBunny();
-      // The camera moves once the card's in place.
+        // The camera moves once the card's in place.
       window.setTimeout(() => this.aim(), 120);
     }
   }
 
   /**
-   * An answer's in: hold it back a moment. The card quietly makes room for what comes after (so
-   * nothing jumps when it's out), a few soft ticks, then the answer.
+   * An answer's in: hold it back a moment, with a few soft ticks. If there's an explanation to
+   * come, its exact room opens up first (quickly), so nothing moves when the answer's out.
    */
   private holdBack() {
     const s = this.state;
     const q = s.q!;
     const id = q.id;
     this.suspenseFor = id;
-    const after = this.card.querySelector<HTMLElement>('.qz-after');
-    if (after) {
-      const right = s.chose === q.answer;
-      const cat = s.cat ?? 0;
-      after.innerHTML = `<p class="${right ? 'right' : 'wrong'}">${right ? (s.final ? t('quiz.winner') : s.won ? t('quiz.wonSlice', { cat: catName(cat) }) : t('quiz.right')) : t('quiz.wrongWas', { answer: esc(q.choices[q.answer]) })}</p>${q.why ? `<p class="qz-why">${esc(q.why)}</p>` : ''}`;
-      after.style.height = '0px';
-      const h = after.scrollHeight;
-      void after.offsetHeight;
-      after.style.height = `${h}px`;
-      // Room for it, as far as the card can grow.
-      const qEl = this.card.querySelector<HTMLElement>('.qz-q')!;
-      this.cardGrow = Math.max(0, Math.min(h, qEl.offsetTop + this.card.offsetTop - 12));
+    const why = this.card.querySelector<HTMLElement>('.qz-why');
+    if (why && q.why) {
+      why.firstElementChild!.textContent = q.why;
+      why.style.height = 'auto';
+      const h = why.offsetHeight;
+      why.style.height = '0px';
+      void why.offsetHeight;
+      why.style.height = `${h}px`;
+      this.cardGrow = h;
       this.aim();
-      this.liftBunny();
     }
     const ms = this.suspense();
     for (let k = 1; k * 600 < ms; k++) this.after(`tick${k}`, k * 600, () => sfx.ui(false));

@@ -56,6 +56,9 @@
   "hearts.passTo": "Pass 3 {arrow} {who}",
   "hearts.passToRight": "Pass 3 to {who} {arrow}",
   "hearts.broken": "Hearts broken",
+  "hearts.lineup": "Who's playing",
+  "hearts.lineupTip": "Friends who join from their own phones take a computer player's seat.",
+  "hearts.waitingPass": "Waiting for the others to pass",
   "spite.name": "Spite & Malice",
   "spite.blurb": "Race to empty your goal pile. Build 1 to 12; ★ is wild.",
   "spite.setupLine": "Against {who}",
@@ -71,6 +74,8 @@
   "spite.pileNeeds": "That pile needs {n}",
   "spite.playOrDiscard": "Play it, or drop it on a pile below to end your turn",
   "spite.wins": "{who} wins",
+  "spite.lobbyTip": "Someone who joins from their own phone takes the computer's seat.",
+  "spite.backToTable": "Back to the table",
   "freecell.name": "FreeCell",
   "freecell.blurb": "Every card face up. Four free cells to plan your way home.",
   "freecell.sub": "Nearly every deal can be won",
@@ -441,5 +446,7 @@
   "quiz.dealing": "Shuffling the questions",
   "quiz.waitForIt": "And the answer is…",
   "quiz.lockedIn": "Locked in…",
-  "quiz.lockedInWho": "{who} has locked in…"
+  "quiz.lockedInWho": "{who} has locked in…",
+  "lobby.bigQr": "Show the QR code bigger",
+  "lobby.scanHint": "Scan with the camera to join. Tap to close."
 }

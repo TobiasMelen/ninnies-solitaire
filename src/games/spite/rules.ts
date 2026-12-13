@@ -1,4 +1,5 @@
 import { type Card, type Suit, mulberry32, shuffle } from '../../core/cards';
+import type { Seat as TableSeat } from '../../net/room';
 
 /**
  * Spite and Malice for two players, with a custom numbered deck: two standard decks plus four
@@ -46,6 +47,10 @@ export interface SpiteState {
   shuffles: number;
   /** The opponent's difficulty (used by the app, not the rules). */
   level?: 'easy' | 'medium' | 'hard';
+  /** Who sits where (a game played together; absent in older saves: you and the computer). */
+  players?: TableSeat[];
+  /** The room code of a game played together, so the host can reopen it after a reload. */
+  room?: string;
 }
 
 export type Source = { from: 'hand'; index: number } | { from: 'goal' } | { from: 'discard'; pile: number };
@@ -199,3 +204,54 @@ export function buildMoves(s: SpiteState, p: Player): Move[] {
 }
 
 export const clone = (s: SpiteState): SpiteState => structuredClone(s);
+
+/** A card the viewer can't see: its id only (and never a real value, see `hidden`). */
+const unknown = (c: SpiteCard): SpiteCard => ({ id: c.id, suit: 'C', rank: 0, faceUp: false });
+/** A card stood in for by `unknown`: no real card is a 0 without being a ★. */
+export const hidden = (c: SpiteCard) => c.rank === 0 && !c.star;
+
+/**
+ * The state as player `p` sees it on their own phone: their seat first (as seat 0), and what
+ * they can't see blanked out: the other hand, the draw pile and the goal cards under the tops.
+ */
+export function seen(s: SpiteState, p: Player): SpiteState {
+  const v = hideFrom(s, p);
+  if (p === 0) return v;
+  v.seats = [v.seats[1], v.seats[0]];
+  v.turn = other(v.turn);
+  if (v.winner !== null) v.winner = other(v.winner);
+  if (v.players) v.players = [...v.players].reverse();
+  return v;
+}
+
+const other = (p: Player) => (1 - p) as Player;
+
+/** What player `p` may know, seats as they are: the other hand, the draw pile and the goal cards under the tops blanked out. */
+export function hideFrom(s: SpiteState, p: Player): SpiteState {
+  const v = clone(s);
+  v.seats[other(p)].hand = v.seats[other(p)].hand.map(unknown);
+  v.stock = v.stock.map(unknown);
+  for (const seat of v.seats) seat.goal = seat.goal.map((c, i, a) => (i === a.length - 1 ? c : unknown(c)));
+  return v;
+}
+
+/** A move from elsewhere (another phone), checked and cleaned up: null if it isn't one `p` may make now. */
+export function legal(s: SpiteState, p: Player, m: unknown): Move | null {
+  const x = m as { t?: unknown; source?: { from?: unknown; index?: unknown; pile?: unknown }; index?: unknown; pile?: unknown } | null;
+  if (!x || s.winner !== null || s.stalemate || s.turn !== p) return null;
+  const isPile = (n: unknown, max: number): n is number => Number.isInteger(n) && (n as number) >= 0 && (n as number) < max;
+  const seat = s.seats[p];
+  if (x.t === 'pass') return seat.hand.length ? null : { t: 'pass' };
+  if (x.t === 'discard') return isPile(x.index, seat.hand.length) && isPile(x.pile, DISCARD_PILES) ? { t: 'discard', index: x.index, pile: x.pile } : null;
+  if (x.t !== 'build' || !isPile(x.pile, BUILD_PILES) || !x.source) return null;
+  const f = x.source.from;
+  const source: Source | null =
+    f === 'goal'
+      ? { from: 'goal' }
+      : f === 'hand' && isPile(x.source.index, seat.hand.length)
+        ? { from: 'hand', index: x.source.index }
+        : f === 'discard' && isPile(x.source.pile, DISCARD_PILES)
+          ? { from: 'discard', pile: x.source.pile }
+          : null;
+  return source && canBuild(s, p, source, x.pile) ? { t: 'build', source, pile: x.pile } : null;
+}
