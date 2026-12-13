@@ -1,3 +1,4 @@
+import { askToNotify } from '../ui/notify';
 import { type GameId, store } from '../core/game';
 import { t } from '../i18n';
 import { sfx } from '../ui/feedback';
@@ -166,6 +167,7 @@ export class Lobby {
     // Nobody joined: no need to keep the line open.
     const online = this.seats.some((s) => s.kind === 'online');
     if (!online) this.room.close();
+    else askToNotify();
     leave(this.el);
     this.cfg.onStart(this.seats, online ? this.room : null);
   }

@@ -1,3 +1,4 @@
+import { notifyTurn } from '../../ui/notify';
 import { type GameHooks, type HudStat, store } from '../../core/game';
 import { TableGame } from '../../core/tableGame';
 import { type Key, t } from '../../i18n';
@@ -424,6 +425,8 @@ export class QuizGame extends TableGame<QuizState> {
     this.state = m.state as QuizState;
     this.react(before);
     if (!this.paused) this.step();
+    // Shown once the die has landed and the token's walked.
+    return this.whenIdle(() => this.walking || this.rolling);
   }
 
   private leaveGuest() {
@@ -546,7 +549,7 @@ export class QuizGame extends TableGame<QuizState> {
     if (s.phase === 'reveal') {
       if (this.pending('next')) return;
       const ms = (s.q?.why ? 5000 : 3200) + (s.final || s.won ? 1200 : 0);
-      return this.after('next', this.suspense() + (settings.quizFast ? ms * 0.6 : ms), () => {
+      return this.afterSynced('next', this.suspense() + (settings.quizFast ? ms * 0.6 : ms), this.room, () => {
         next(s);
         this.changed();
       });
@@ -558,12 +561,13 @@ export class QuizGame extends TableGame<QuizState> {
     if (seat.kind !== 'ai') return;
     const level = seat.level ?? 1;
     const p = s.turn;
-    if (s.phase === 'roll') this.after('ai', 1600, () => this.act(p, { a: 'roll' }));
-    if (s.phase === 'move') this.after('ai', 1900, () => this.act(p, { a: 'go', to: aiMove(s, level) }));
-    if (s.phase === 'pick') this.after('ai', 1800, () => this.act(p, { a: 'pick', cat: aiPick() }));
+    const room = this.room;
+    if (s.phase === 'roll') this.afterSynced('ai', 1600, room, () => this.act(p, { a: 'roll' }));
+    if (s.phase === 'move') this.afterSynced('ai', 1900, room, () => this.act(p, { a: 'go', to: aiMove(s, level) }));
+    if (s.phase === 'pick') this.afterSynced('ai', 1800, room, () => this.act(p, { a: 'pick', cat: aiPick() }));
     if (s.phase === 'ask' && s.q) {
       const q = s.q;
-      this.after('ai', 3500 + Math.random() * 3000, () => this.act(p, { a: 'answer', i: aiAnswer(q, level) }));
+      this.afterSynced('ai', 3500 + Math.random() * 3000, room, () => this.act(p, { a: 'answer', i: aiAnswer(q, level) }));
     }
   }
 
@@ -772,6 +776,7 @@ export class QuizGame extends TableGame<QuizState> {
     if (s.phase === 'roll' && s.turn !== this.announced && !this.walking && !this.lobby) {
       this.announced = s.turn;
       if (this.here() > 1 && this.mine(s.turn)) this.banner(t('lobby.turnOf', { name: this.name(s.turn) }), s.turn);
+      if (this.mine(s.turn) && (this.room || this.guest)) notifyTurn(t('quiz.name'));
     }
   }
 

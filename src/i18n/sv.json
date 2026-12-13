@@ -448,5 +448,7 @@
   "quiz.lockedIn": "Låst…",
   "quiz.lockedInWho": "{who} har låst sitt svar…",
   "lobby.bigQr": "Visa QR-koden större",
-  "lobby.scanHint": "Skanna med kameran för att gå med. Tryck för att stänga."
+  "lobby.scanHint": "Skanna med kameran för att gå med. Tryck för att stänga.",
+  "lobby.yourTurn": "Din tur",
+  "notify.turn": "Din tur!"
 }

@@ -1,3 +1,4 @@
+import { notifyTurn } from '../../ui/notify';
 import { t } from '../../i18n';
 import { type Card, randomSeed } from '../../core/cards';
 import { type GameHooks, type HudStat, INTRO_MS, store } from '../../core/game';
@@ -367,6 +368,7 @@ export class HeartsGame extends TableGame<HeartsState> {
     }
     this.updatePassBar();
     this.emitHud();
+    this.nudge();
     const over = s.phase === 'handOver' || s.phase === 'gameOver';
     if (this.guest) {
       // The host plays everyone else; a guest only shows the scores once.
@@ -374,7 +376,7 @@ export class HeartsGame extends TableGame<HeartsState> {
     } else if (s.phase === 'pass') {
       this.aiPasses();
     } else if (s.phase === 'play' && this.isAi(s.turn)) {
-      this.after('next', this.speed() * (0.8 + Math.random() * 0.5), () => {
+      this.afterSynced('next', this.speed() * (0.8 + Math.random() * 0.5), this.room, () => {
         const seat = s.turn;
         if (this.state === s && this.isAi(seat)) this.play(seat, chooseCard(s, seat, Math.random, this.skill(seat)));
       });
@@ -383,6 +385,18 @@ export class HeartsGame extends TableGame<HeartsState> {
     }
     this.render();
   }
+
+  /** Played online and it's your pass or play: say so, if you're looking elsewhere. */
+  private nudge() {
+    const s = this.state;
+    if (!this.room && !this.guest) return;
+    const yours = s.phase === 'pass' ? !s.passes[0] : s.phase === 'play' && s.turn === 0;
+    const key = `${s.seed}.${s.handNo}.${s.phase}.${s.trickNo}.${s.trick.length}`;
+    if (!yours || key === this.nudged) return;
+    this.nudged = key;
+    notifyTurn(t('hearts.name'));
+  }
+  private nudged = '';
 
   /** Computer players choose what to pass (people choose their own). */
   private aiPasses() {
@@ -696,6 +710,12 @@ export class HeartsGame extends TableGame<HeartsState> {
 
   /** A snapshot from the host: turned so your seat is at the bottom, then shown as it changed. */
   private fromHost(m: RoomMsg, onLeave: () => void) {
+    this.showHost(m, onLeave);
+    // Shown once the cards have landed and any trick's been swept.
+    return this.whenIdle(() => Boolean(this.sweeping || this.scaring || this.pending('next') || this.pending('sweep')));
+  }
+
+  private showHost(m: RoomMsg, onLeave: () => void) {
     if (m.game !== 'hearts') return;
     if (!m.started || !m.state || m.you === null) {
       this.closeRound();

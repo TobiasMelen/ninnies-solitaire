@@ -3,6 +3,7 @@ import { type GameHooks, type HudStat, store } from '../../core/game';
 import { TableGame } from '../../core/tableGame';
 import { type Key, t } from '../../i18n';
 import { GuestLobby, Lobby } from '../../net/lobby';
+import { notifyTurn } from '../../ui/notify';
 import { type GuestRoom, HostRoom, type RoomMsg, type Seat as PlayerSeat, local } from '../../net/room';
 import { haptic, sfx, unlockAudio } from '../../ui/feedback';
 import { settings, updateSettings } from '../../ui/settings';
@@ -38,6 +39,8 @@ let liveGuest: string | null = null;
 const TILE = 84;
 /** How long the board takes to glide to a tile that's off screen (as .ls-world.gliding). */
 const GLIDE = 450;
+/** How close the board comes in to show someone else's move, at least. */
+const FOCUS_ZOOM = 1.1;
 /** Laid tiles are kept as bitmaps this many pixels square: sharp when zoomed in a fair way. */
 const BITMAP = Math.round(TILE * 2 * Math.min(window.devicePixelRatio || 1, 2.5));
 
@@ -203,10 +206,10 @@ export class LandscaperGame extends TableGame<LandscaperState> {
     this.after('next', 300, () => this.step());
   }
 
-  /** Tell the guests how things stand. */
-  private publish() {
+  /** Tell the guests how things stand (and, with `show`, the move about to go down, to show along). */
+  private publish(show?: Move) {
     if (!this.room) return;
-    this.room.state = this.state;
+    this.room.state = show ? { ...this.state, show } : this.state;
     this.room.publish();
   }
 
@@ -357,23 +360,79 @@ export class LandscaperGame extends TableGame<LandscaperState> {
       this.guestLobby!.draw(m);
       return;
     }
+    // Anything still on its way down lands first.
+    if (this.held) this.land(this.held);
+    const { show, ...rest } = m.state as LandscaperState & { show?: Move };
+    const next = rest as LandscaperState;
     const before = this.state;
-    this.state = m.state as LandscaperState;
-    this.sent = false;
+    // Your own tile, being shown on the other phones: still sent, still yours to wait on.
+    this.sent = Boolean(show && this.mine(next.turn) && this.sent);
     if (this.guestLobby) {
       this.guestLobby.close();
       this.guestLobby = null;
       this.stage = { at: 'lay', ghost: null };
       this.view = { x: 0, y: 0, zoom: 1 };
       this.drawnKey = '';
+      this.state = next;
       this.hooks.event?.('start');
     }
-    if (before && this.state.tiles.length > before.tiles.length) {
-      const last = this.state.tiles[this.state.tiles.length - 1];
-      this.played(before.turn, last.x, last.y, Boolean(before.tiles.length < this.state.tiles.length && this.state.followers[before.turn] < before.followers[before.turn]));
+    const grew = before && next.tiles.length > before.tiles.length;
+    if (!this.paused && before && show && !grew && !this.mine(next.turn)) {
+      // Someone else's tile, about to go down: show it coming, as their phone does.
+      this.state = next;
+      this.cancel('show-turn');
+      this.focus(show.x, show.y);
+      this.flyFrom = this.panelSpot();
+      this.aiShow = { m: show, r: 0 };
+      this.emitHud();
+      this.render();
+      this.announce();
+      this.after('show-turn', 820, () => {
+        if (!this.aiShow) return;
+        this.aiShow.r = show.r;
+        this.render();
+      });
+      return;
+    }
+    const who = before?.turn ?? 0;
+    const laid = grew ? next.tiles[next.tiles.length - 1] : null;
+    const held = { next, before, follower: Boolean(grew && next.followers[who] < before.followers[who]) };
+    if (!this.paused && laid && !this.mine(who)) {
+      // Laid without being shown first (a person on the host's phone): hover it over its spot,
+      // turned as laid, for a moment; or finish turning the one being shown, then down it goes.
+      const showing = this.aiShow?.m.x === laid.x && this.aiShow.m.y === laid.y;
+      if (!showing || this.aiShow!.r !== laid.r) {
+        this.cancel('show-turn');
+        if (!showing) {
+          this.focus(laid.x, laid.y);
+          this.flyFrom = this.panelSpot();
+        }
+        this.aiShow = { m: { x: laid.x, y: laid.y, r: laid.r }, r: laid.r };
+        this.render();
+        this.held = held;
+        this.after('held', showing ? 520 : 900, () => this.held && this.land(this.held));
+        return this.whenIdle(() => this.held !== null);
+      }
+    }
+    this.land(held);
+  }
+
+  /** A guest's tile, held over its spot while someone else's move is shown. */
+  private held: { next: LandscaperState; before: LandscaperState | undefined; follower: boolean } | null = null;
+
+  /** A snapshot from the host takes over the table: the tile it laid goes down, and on we go. */
+  private land({ next, before, follower }: { next: LandscaperState; before: LandscaperState | undefined; follower: boolean }) {
+    this.cancel('held');
+    this.cancel('show-turn');
+    this.held = null;
+    this.aiShow = null;
+    this.state = next;
+    if (before && next.tiles.length > before.tiles.length) {
+      const last = next.tiles[next.tiles.length - 1];
+      this.played(before.turn, last.x, last.y, follower);
     }
     if (this.paused) return;
-    if (this.state.over && !before?.over) return this.step();
+    if (next.over && !before?.over) return this.step();
     this.emitHud();
     this.render();
     this.announce();
@@ -395,15 +454,24 @@ export class LandscaperGame extends TableGame<LandscaperState> {
     if (!s || s.over || p !== s.turn || !m || !s.current || this.lobby) return;
     if (!placements(s, s.current).some((q) => q.x === m.x && q.y === m.y && q.r === m.r)) return;
     if (m.f && !followerSpots(this.laid(m.x, m.y, m.r)).some((q) => q.part === m.f!.part && q.i === m.f!.i)) return;
-    this.commit({ x: m.x, y: m.y, r: m.r, f: m.f ? { part: m.f.part, i: m.f.i, big: Boolean(m.f.big) } : undefined });
+    if (this.aiShow || this.thinking) return;
+    // Shown coming in, like a computer player's, so everyone sees where it went.
+    this.thinking = true;
+    this.showMove({ x: m.x, y: m.y, r: m.r, f: m.f ? { part: m.f.part, i: m.f.i, big: Boolean(m.f.big) } : undefined });
   }
 
-  /** A turn passing between players on this phone: say whose it is. */
+  /** The turn passed: say whose it is, across the top of the board (and nudge you if you're elsewhere). */
   private announce() {
     const s = this.state;
     if (!s || s.over || s.turn === this.announced) return;
     this.announced = s.turn;
-    if (this.here() > 1 && this.mine(s.turn)) this.hooks.toast(t('lobby.turnOf', { name: this.person(s.turn) }));
+    const p = s.turn;
+    const solo = this.mine(p) && this.here() <= 1;
+    this.root.querySelector('.ls-turn')?.remove();
+    const el = this.el('ls-turn');
+    el.innerHTML = `<span><i>${followerSvg(p, 'city')}</i>${solo ? t('lobby.yourTurn') : t('lobby.turnOf', { name: this.isAi(p) ? this.who(p) : `${this.icon(p)} ${this.person(p)}` })}</span>`;
+    el.addEventListener('animationend', () => el.remove(), { once: true });
+    if (this.mine(p) && (this.room || this.guest)) notifyTurn(t('landscaper.name'));
   }
 
   protected settle() {
@@ -444,16 +512,19 @@ export class LandscaperGame extends TableGame<LandscaperState> {
     const ticket = ++this.ticket;
     think(s, skillOf(s, s.turn), styleOf(s, s.turn)).then((m) => {
       if (ticket !== this.ticket || this.state !== s || this.paused) return;
-      this.after('ai', Math.max(0, this.speed() - (performance.now() - started)), () => this.showAiMove(m));
+      this.after('ai', Math.max(0, this.speed() - (performance.now() - started)), () => this.showMove(m));
     });
   }
 
   /** Which think is current: a newer one (or a new game) makes older answers stale. */
   private ticket = 0;
 
-  private showAiMove(m: Move) {
-    // Off screen? Glide over to its spot first, so you see the tile come in.
-    if (this.reveal(m.x, m.y)) return this.after('ai-glide', GLIDE, () => this.showAiMove(m));
+  /** Someone else's move (the computer's, or a guest's): over to its spot, the tile in, then down. */
+  private showMove(m: Move, told = false) {
+    // Every phone shows it coming at the same time.
+    if (!told) this.publish(m);
+    // Glide over to its spot first, close enough to see, so you see the tile come in.
+    if (this.focus(m.x, m.y)) return this.after('ai-glide', GLIDE, () => this.showMove(m, true));
     // Out of the panel to hover over its spot, turning into place...
     this.flyFrom = this.panelSpot();
     this.aiShow = { m, r: 0 };
@@ -493,7 +564,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
     this.save();
     this.publish();
     this.played(who, m.x, m.y, Boolean(m.f));
-    this.after('next', s.scored.length ? 1000 : 450, () => this.step());
+    this.afterSynced('next', s.scored.length ? 1000 : 450, this.room, () => this.step());
   }
 
   /** A tile just laid by `who` at x, y (on any phone): sounds, scores, and the table. */
@@ -505,7 +576,7 @@ export class LandscaperGame extends TableGame<LandscaperState> {
     haptic(8);
     this.render();
     // Keep someone else's tile in view.
-    if (!this.mine(who)) this.reveal(x, y);
+    if (!this.mine(who)) this.focus(x, y);
     for (const sc of s.scored.filter((sc) => !sc.final)) this.popScore(sc.tiles, sc.points, sc.players);
     if (s.scored.some((sc) => !sc.final && sc.players.some((p) => this.mine(p)))) {
       this.hooks.event?.('complete', 0.5);
@@ -832,6 +903,24 @@ export class LandscaperGame extends TableGame<LandscaperState> {
     return true;
   }
   private glideTimer = 0;
+
+  /**
+   * Glide to tile (x, y), centred and close enough to make out, to follow someone else's move
+   * (unless it's already well in view). Says whether it moved.
+   */
+  private focus(x: number, y: number) {
+    const W = this.root.clientWidth;
+    const H = this.root.clientHeight - this.panel.offsetHeight;
+    const zoom = Math.max(this.view.zoom, FOCUS_ZOOM);
+    const p = this.toScreen(x + 0.5, y + 0.5);
+    if (zoom === this.view.zoom && p.x > W * 0.2 && p.x < W * 0.8 && p.y > H * 0.2 && p.y < H * 0.8) return false;
+    this.view = { x: -(x + 0.5) * TILE * zoom, y: -(y + 0.5) * TILE * zoom, zoom };
+    this.world.classList.add('gliding');
+    this.applyView();
+    window.clearTimeout(this.glideTimer);
+    this.glideTimer = window.setTimeout(() => this.world.classList.remove('gliding'), GLIDE);
+    return true;
+  }
 
   private applyView() {
     this.world.style.transform = `translate(${this.root.clientWidth / 2 + this.view.x}px, ${this.boardMid() + this.view.y}px) scale(${this.view.zoom})`;

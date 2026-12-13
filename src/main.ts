@@ -22,6 +22,7 @@ import { MOVE_MS, courtUrl } from './ui/cardLayer';
 import { Bunny } from './ui/bunny';
 import { navigate } from './ui/nav';
 import { type Key, LANGS, deviceLang, has, setLang, t, tn, translatePage } from './i18n';
+import { askToNotify } from './ui/notify';
 import { takeResumeSpot, watchForUpdates } from './ui/update';
 import { audioLatency, canVibrate, sfx, unlockAudio } from './ui/feedback';
 import { BACKS, COURTS, DECKS, TABLES, type Settings, onSettings, settings, updateSettings } from './ui/settings';
@@ -582,6 +583,7 @@ onClose.set(dlgJoin, (v) => {
   if (v !== 'join' || !to) return;
   const name = $<HTMLInputElement>('#join-name').value.trim().slice(0, 16);
   if (name) setMyName(name);
+  askToNotify();
   joinRoom(to.game, to.code, name || t('lobby.guest'));
 });
 

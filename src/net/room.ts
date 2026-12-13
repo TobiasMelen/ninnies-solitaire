@@ -12,7 +12,12 @@ import { Inbox, Outbox, get, knock, listen, offer } from './relay';
  * start screens can list the open tables. Paths, under the room code:
  *   join          guests knock here: { id, name }
  *   g/<id>/<n>    host → guest: room snapshots (RoomMsg)
- *   h/<id>/<n>    guest → host: { t: 'act', a } or { t: 'name', name }
+ *   h/<id>/<n>    guest → host: { t: 'act', a }, { t: 'name', name } or { t: 'seen', v }
+ *
+ * Keeping in step: a guest says which snapshot it has finished showing (its moves played out),
+ * and again with every heartbeat. The host holds its next timed moment (a computer player's
+ * move, the next question) until every guest still on the line has caught up, or a few seconds
+ * have passed, so all the phones see the same thing at about the same time.
  */
 
 /** Who sits in a seat: the host's player, another player on the host's phone, a guest, or the computer. */
@@ -74,6 +79,8 @@ const QUIET = 25000;
 const STUCK = 15000;
 /** A listed table not heard of for this long has gone. */
 const LISTING_MS = 30000;
+/** The longest the host waits for guests to catch up with a snapshot. */
+const CATCH_UP = 6000;
 
 interface Client {
   out: Outbox;
@@ -98,6 +105,9 @@ export class HostRoom {
   private stopOffer: (() => void) | null = null;
   private beat: number;
   private v = 0;
+  private publishedAt = 0;
+  /** The last snapshot each guest has finished showing. */
+  private seen = new Map<string, number>();
 
   /**
    * Tables of a fixed size (Hearts' four, Spite & Malice's two) seat newcomers in a computer
@@ -178,7 +188,8 @@ export class HostRoom {
 
   private heard(id: string, msg: unknown) {
     const seat = this.seats.findIndex((s) => s.client === id);
-    const m = msg as { t?: string; a?: unknown; name?: unknown };
+    const m = msg as { t?: string; a?: unknown; name?: unknown; v?: unknown };
+    if (m?.t === 'seen' && typeof m.v === 'number') this.seen.set(id, m.v);
     if (seat < 0) return;
     if (m?.t === 'act') this.onAct?.(seat, m.a);
     if (m?.t === 'name' && !this.started && cleanName(m.name)) {
@@ -191,7 +202,18 @@ export class HostRoom {
   /** Tell every guest how things stand now. */
   publish() {
     this.v++;
+    this.publishedAt = performance.now();
     this.send();
+  }
+
+  /** Whether a guest still on the line hasn't finished showing the latest snapshot (for a while yet). */
+  behind() {
+    if (performance.now() - this.publishedAt > CATCH_UP) return false;
+    const now = performance.now();
+    return this.seats.some((s) => {
+      const c = s.client ? this.clients.get(s.client) : undefined;
+      return c !== undefined && now - c.in.heardAt < QUIET && (this.seen.get(s.client!) ?? 0) < this.v;
+    });
   }
 
   private send() {
@@ -280,8 +302,8 @@ const setGuestSave = (g: GuestSave | null) => {
 export class GuestRoom {
   readonly id: string;
   last: RoomMsg | null = null;
-  /** A new snapshot from the host. */
-  onRoom?: (m: RoomMsg) => void;
+  /** A new snapshot from the host; a promise back says when it's been shown (moves played out). */
+  onRoom?: (m: RoomMsg) => unknown;
   /** Whether the host has been heard from lately changed. */
   onLine?: (up: boolean) => void;
   private inbox: Inbox | null = null;
@@ -290,6 +312,9 @@ export class GuestRoom {
   private watch: number;
   private up = false;
   private since = performance.now();
+  /** The last snapshot shown in full, and whether a newer one is still being shown. */
+  private shown = 0;
+  private showing = false;
 
   constructor(
     readonly game: GameId,
@@ -325,9 +350,25 @@ export class GuestRoom {
     if (m?.t !== 'room') return;
     this.setUp(true);
     setGuestSave({ game: this.game, code: this.code, id: this.id, name: this.name, at: Date.now() });
-    if (this.last && this.last.v === m.v) return;
+    if (this.last && this.last.v === m.v) {
+      // A heartbeat: say where we are, so the host knows we're still here.
+      if (!this.showing) this.seenUpTo(this.shown);
+      return;
+    }
     this.last = m;
-    this.onRoom?.(m);
+    this.showing = true;
+    void Promise.resolve(this.onRoom?.(m))
+      .catch(() => {})
+      .then(() => {
+        if (this.last !== m) return; // a newer one says it instead
+        this.showing = false;
+        this.seenUpTo(m.v);
+      });
+  }
+
+  private seenUpTo(v: number) {
+    this.shown = v;
+    this.outbox?.send({ t: 'seen', v });
   }
 
   private check() {

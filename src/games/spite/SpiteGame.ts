@@ -1,3 +1,4 @@
+import { notifyTurn } from '../../ui/notify';
 import { type Key, t } from '../../i18n';
 import { randomSeed } from '../../core/cards';
 import { type GameHooks, type HudStat, INTRO_MS, store } from '../../core/game';
@@ -563,9 +564,14 @@ export class SpiteGame extends TableGame<SpiteState> {
     this.emitHud();
     this.render();
     if (s.winner !== null || s.stalemate) return this.guest && this.ended ? undefined : this.finish();
+    if (s.turn === 0 && this.online && this.nudged !== s.turn) notifyTurn(t('spite.name'));
+    this.nudged = s.turn;
     // Only the computer is played here; a person plays from their own phone.
     if (s.turn !== 0 && !this.guest && this.kind(1) === 'ai') this.after('next', this.speed(), () => this.foeMove());
   }
+
+  /** Whose turn was last seen, to say "your turn" once when it comes round (played online). */
+  private nudged = -1;
 
   /** One opponent action at a time: lift the card, then play it. */
   private foeMove() {

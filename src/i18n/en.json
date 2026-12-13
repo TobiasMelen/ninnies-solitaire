@@ -448,5 +448,7 @@
   "quiz.lockedIn": "Locked in…",
   "quiz.lockedInWho": "{who} has locked in…",
   "lobby.bigQr": "Show the QR code bigger",
-  "lobby.scanHint": "Scan with the camera to join. Tap to close."
+  "lobby.scanHint": "Scan with the camera to join. Tap to close.",
+  "lobby.yourTurn": "Your turn",
+  "notify.turn": "Your turn!"
 }

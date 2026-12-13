@@ -85,6 +85,24 @@ export abstract class TableGame<S> implements GameController {
     );
   }
 
+  /**
+   * Like `after`, but first lets the phones playing along online catch up (`room.behind()`), so
+   * the host doesn't race ahead of what they're seeing. It counts as pending meanwhile.
+   */
+  protected afterSynced(name: string, ms: number, room: { behind(): boolean } | null, fn: () => void) {
+    const go = () => (room?.behind() ? this.after(name, 150, go) : this.after(name, ms, fn));
+    go();
+  }
+
+  /** Resolves once `busy()` is false (or after `max` ms): a guest telling the host it's shown a move. */
+  protected whenIdle(busy: () => boolean, max = 8000): Promise<void> {
+    const until = performance.now() + max;
+    return new Promise((done) => {
+      const check = () => (busy() && performance.now() < until ? window.setTimeout(check, 100) : done());
+      check();
+    });
+  }
+
   protected cancel(name: string) {
     clearTimeout(this.timers.get(name));
     this.timers.delete(name);
