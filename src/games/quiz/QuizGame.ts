@@ -26,11 +26,11 @@ type Act = { a: 'roll' } | { a: 'go'; to: number } | { a: 'pick'; cat: number } 
 let liveGuest = false;
 /** How long an online player can leave their turn before the host may hand it to the computer. */
 const IDLE_MS = 45000;
-const WALK_MS = 170;
+const WALK_MS = 260;
 const LETTERS = ['A', 'B', 'C', 'D'];
 
-/** A die face: an ivory block with its pips. */
-function dieSvg(v: number) {
+/** The pips on a die face, as SVG. */
+function pips(v: number) {
   const P: Record<number, [number, number][]> = {
     1: [[0, 0]],
     2: [
@@ -64,9 +64,23 @@ function dieSvg(v: number) {
       [1, 1],
     ],
   };
-  const pips = (P[v] ?? []).map(([x, y]) => `<circle cx="${x * 9}" cy="${y * 9}" r="3.4"/>`).join('');
-  return `<svg viewBox="-20 -20 40 40" aria-hidden="true"><rect x="-18" y="-18" width="36" height="36" rx="8" class="qz-die-face"/><g class="qz-pips">${pips}</g></svg>`;
+  return `<svg viewBox="-20 -20 40 40" aria-hidden="true">${(P[v] ?? []).map(([x, y]) => `<circle cx="${x * 10}" cy="${y * 10}" r="3.8"/>`).join('')}</svg>`;
 }
+
+/** The die's six faces (value, and how it's turned out from the middle of the cube). */
+const FACES: [number, string][] = [
+  [1, 'rotateY(0deg)'],
+  [6, 'rotateY(180deg)'],
+  [3, 'rotateY(90deg)'],
+  [4, 'rotateY(-90deg)'],
+  [5, 'rotateX(90deg)'],
+  [2, 'rotateX(-90deg)'],
+];
+/** How to turn the cube so a value faces you. */
+const FACE_TURN: Record<number, [number, number]> = { 1: [0, 0], 6: [0, 180], 3: [0, -90], 4: [0, 90], 5: [-90, 0], 2: [90, 0] };
+/** How long the die tumbles, and the wait after an answer before it's revealed (ms). */
+const ROLL_MS = 1500;
+const SUSPENSE_MS = 2500;
 
 export class QuizGame extends TableGame<QuizState> {
   readonly id = 'quiz' as const;
@@ -106,6 +120,13 @@ export class QuizGame extends TableGame<QuizState> {
   private camAt = 0;
   /** What the card shows (question id, or 'pick'), so it's built once per question. */
   private cardKey = '';
+  /** The answer held back for a moment before it's shown: which question, and once it's out. */
+  private suspenseFor = '';
+  private revealedFor = '';
+  /** How much the card is about to grow (for the camera and the bunny, while it does). */
+  private cardGrow = 0;
+  /** How the die is turned (degrees), so each roll carries on tumbling the same way. */
+  private dieTurn = { x: 0, y: 0 };
 
   constructor(root: HTMLElement, hooks: GameHooks) {
     super(root, hooks, SAVE_KEY);
@@ -123,6 +144,9 @@ export class QuizGame extends TableGame<QuizState> {
       const n = (e.target as Element).closest<SVGElement>('[data-n]')?.dataset.n;
       if (n !== undefined) this.input({ a: 'go', to: Number(n) });
     });
+    this.panel.innerHTML = `<span class="qz-medal"></span><div class="qz-turn"><b></b><small></small></div>
+      <button type="button" class="qz-die" aria-label="${t('quiz.roll')}"><span class="qz-bounce"><span class="qz-cube">${FACES.map(([v, turn]) => `<i style="transform:${turn} translateZ(var(--half))">${pips(v)}</i>`).join('')}</span></span></button>
+      <button type="button" class="qz-takeover" hidden></button>`;
     this.panel.addEventListener('click', (e) => {
       if ((e.target as HTMLElement).closest('.qz-die')) this.input({ a: 'roll' });
       if ((e.target as HTMLElement).closest('.qz-takeover')) this.takeOver();
@@ -232,6 +256,9 @@ export class QuizGame extends TableGame<QuizState> {
     this.walking = false;
     this.announced = -1;
     this.cardKey = '';
+    this.suspenseFor = '';
+    this.revealedFor = '';
+    this.cardGrow = 0;
     this.card.classList.remove('open');
     this.fxEl.innerHTML = '';
   }
@@ -323,6 +350,8 @@ export class QuizGame extends TableGame<QuizState> {
   protected settle() {
     this.walking = false;
     this.rolling = false;
+    this.revealedFor = this.suspenseFor;
+    this.cardGrow = 0;
   }
 
   protected cascadeCards() {
@@ -353,7 +382,6 @@ export class QuizGame extends TableGame<QuizState> {
     liveGuest = true;
     this.state = undefined as unknown as QuizState;
     this.fresh();
-    this.panel.innerHTML = '';
     this.tokensEl.innerHTML = '';
     this.optsEl.innerHTML = '';
     this.showGuestLobby(onLeave);
@@ -422,7 +450,6 @@ export class QuizGame extends TableGame<QuizState> {
         this.card.querySelectorAll('button[data-i]').forEach((b) => b.toggleAttribute('disabled', true));
         this.card.querySelector(`button[data-i="${a.i}"]`)?.classList.add('chosen');
       }
-      if (a.a === 'roll') this.spinDie();
       this.guest.act(a);
       return;
     }
@@ -485,21 +512,25 @@ export class QuizGame extends TableGame<QuizState> {
     if (!this.paused) this.step();
   }
 
-  /** Sounds and moments for what just changed (on every phone). */
+  /** Moments for what just changed (on every phone). */
   private react(before: QuizState | undefined) {
     const s = this.state;
     if (!before) return;
     if (s.roll && !before.roll) this.spinDie(s.roll);
-    if (s.phase === 'reveal' && before.phase === 'ask' && s.q) {
-      const right = s.chose === s.q.answer;
-      if (right) sfx.complete();
-      else sfx.sad();
-      haptic(right ? 10 : 25);
-      if (s.won) {
-        this.hooks.event?.('complete', 0.5);
-        this.sliceWon(s.turn, s.cat ?? 0);
-      } else if (right && this.mine(s.turn)) this.hooks.event?.('suit', 0.5);
-    }
+  }
+
+  /** The answer comes out after the wait: how it went, with a sound and (for a slice) a sparkle. */
+  private revealed() {
+    const s = this.state;
+    if (!s.q) return;
+    const right = s.chose === s.q.answer;
+    if (right) sfx.complete();
+    else sfx.sad();
+    haptic(right ? 10 : 25);
+    if (s.won) {
+      this.hooks.event?.('complete', 0.5);
+      this.sliceWon(s.turn, s.cat ?? 0);
+    } else if (right && this.mine(s.turn)) this.hooks.event?.('suit', 0.5);
   }
 
   protected step() {
@@ -513,8 +544,9 @@ export class QuizGame extends TableGame<QuizState> {
     if (this.walking || this.rolling) return this.after('step', WALK_MS, () => this.step());
     if (s.phase === 'fetch') return this.fetchQuestion();
     if (s.phase === 'reveal') {
-      const ms = (s.q?.why ? 3800 : 2400) + (s.final || s.won ? 1000 : 0);
-      return this.after('next', settings.quizFast ? ms * 0.6 : ms, () => {
+      if (this.pending('next')) return;
+      const ms = (s.q?.why ? 5000 : 3200) + (s.final || s.won ? 1200 : 0);
+      return this.after('next', this.suspense() + (settings.quizFast ? ms * 0.6 : ms), () => {
         next(s);
         this.changed();
       });
@@ -526,12 +558,12 @@ export class QuizGame extends TableGame<QuizState> {
     if (seat.kind !== 'ai') return;
     const level = seat.level ?? 1;
     const p = s.turn;
-    if (s.phase === 'roll') this.after('ai', 1100, () => this.act(p, { a: 'roll' }));
-    if (s.phase === 'move') this.after('ai', 1300, () => this.act(p, { a: 'go', to: aiMove(s, level) }));
-    if (s.phase === 'pick') this.after('ai', 1200, () => this.act(p, { a: 'pick', cat: aiPick() }));
+    if (s.phase === 'roll') this.after('ai', 1600, () => this.act(p, { a: 'roll' }));
+    if (s.phase === 'move') this.after('ai', 1900, () => this.act(p, { a: 'go', to: aiMove(s, level) }));
+    if (s.phase === 'pick') this.after('ai', 1800, () => this.act(p, { a: 'pick', cat: aiPick() }));
     if (s.phase === 'ask' && s.q) {
       const q = s.q;
-      this.after('ai', 2600 + Math.random() * 2400, () => this.act(p, { a: 'answer', i: aiAnswer(q, level) }));
+      this.after('ai', 3500 + Math.random() * 3000, () => this.act(p, { a: 'answer', i: aiAnswer(q, level) }));
     }
   }
 
@@ -570,7 +602,7 @@ export class QuizGame extends TableGame<QuizState> {
     if (youWon) sfx.win();
     this.hooks.event?.(youWon ? 'win' : 'stuck');
     this.confetti();
-    this.after('result', 2200, () =>
+    this.after('result', 3000, () =>
       this.hooks.finished({
         title: youWon && this.here() <= 1 ? t('win.won') : t('quiz.wins', { who: this.name(w) }),
         line: t('quiz.resultLine', { n: s.asked }),
@@ -590,22 +622,22 @@ export class QuizGame extends TableGame<QuizState> {
     const me = s.players[s.turn];
     const at = centre(this.shown[s.turn] ?? me?.pos ?? HUB);
     let view = { x: 0, y: 0, s: FULL * 2 };
-    if (this.walking) view = { x: at[0], y: at[1], s: 120 };
+    if (this.walking) view = { x: at[0], y: at[1], s: 150 };
     else if (s.phase === 'move' && !this.rolling) {
       const pts = [at, ...Object.keys(s.options).map((n) => centre(Number(n)))];
       const xs = pts.map((p) => p[0]);
       const ys = pts.map((p) => p[1]);
-      const size = Math.max(96, Math.max(...xs) - Math.min(...xs) + 34, Math.max(...ys) - Math.min(...ys) + 34);
+      const size = Math.max(130, Math.max(...xs) - Math.min(...xs) + 44, Math.max(...ys) - Math.min(...ys) + 44);
       view = { x: (Math.max(...xs) + Math.min(...xs)) / 2, y: (Math.max(...ys) + Math.min(...ys)) / 2, s: size };
     } else if (['pick', 'fetch', 'ask', 'reveal'].includes(s.phase) && this.card.classList.contains('open')) {
-      view = { x: at[0], y: at[1], s: s.won ? 56 : 78 };
+      view = { x: at[0], y: at[1], s: 120 };
       // Keep the token in the part of the table the card leaves uncovered.
       const st = this.stage.getBoundingClientRect();
       const cr = this.card.querySelector('.qz-q')!.getBoundingClientRect();
       const scale = Math.min(st.width, st.height) / view.s;
       if (scale > 0 && cr.height) {
         const wide = cr.left > st.left + st.width * 0.3;
-        const free = wide ? { x: (st.left + cr.left) / 2, y: st.top + st.height / 2 } : { x: st.left + st.width / 2, y: (st.top + cr.top) / 2 };
+        const free = wide ? { x: (st.left + cr.left) / 2, y: st.top + st.height / 2 } : { x: st.left + st.width / 2, y: (st.top + cr.top - this.cardGrow) / 2 };
         view.x -= (free.x - (st.left + st.width / 2)) / scale;
         view.y -= (free.y - (st.top + st.height / 2)) / scale;
       }
@@ -629,7 +661,7 @@ export class QuizGame extends TableGame<QuizState> {
   private glide(now: number) {
     const dt = Math.min(64, now - this.camAt);
     this.camAt = now;
-    const k = 1 - Math.exp(-dt / 230);
+    const k = 1 - Math.exp(-dt / 420);
     const c = this.cam;
     const to = this.camTo;
     c.x += (to.x - c.x) * k;
@@ -647,35 +679,40 @@ export class QuizGame extends TableGame<QuizState> {
 
   // ───────────────────────── moments ─────────────────────────
 
-  private spinDie(value?: number) {
+  /** Roll the die: it tumbles over a few times and lands with `value` facing up. */
+  private spinDie(value: number) {
+    const cube = this.panel.querySelector<HTMLElement>('.qz-cube')!;
+    const bounce = this.panel.querySelector<HTMLElement>('.qz-bounce')!;
+    const [bx, by] = FACE_TURN[value];
+    // On to the next turn that shows the value, after at least a couple of whole turns.
+    const onTo = (from: number, base: number, turns: number) => base + 360 * Math.ceil((from + 360 * turns - base) / 360);
+    this.dieTurn = { x: onTo(this.dieTurn.x, bx, 2), y: onTo(this.dieTurn.y, by, 1) };
     this.rolling = true;
     sfx.shuffle();
-    const die = this.panel.querySelector<HTMLElement>('.qz-die');
-    die?.classList.remove('tumble');
-    void die?.offsetWidth;
-    die?.classList.add('tumble');
-    let n = 0;
-    const tick = () => {
-      const el = this.panel.querySelector<HTMLElement>('.qz-die');
-      if (el) el.innerHTML = dieSvg(1 + Math.floor(Math.random() * 6));
-      if (++n < 9) return this.after('die', 65, tick);
+    cube.style.transform = `rotateX(${this.dieTurn.x}deg) rotateY(${this.dieTurn.y}deg)`;
+    bounce.classList.remove('rolling');
+    void bounce.offsetWidth;
+    bounce.classList.add('rolling');
+    this.panel.querySelector('.qz-die')!.classList.remove('ready');
+    this.after('die', ROLL_MS, () => {
       this.rolling = false;
-      if (value && el) {
-        el.innerHTML = dieSvg(value);
-        el.dataset.v = String(value);
-      }
       sfx.drop();
+      haptic(8);
       this.render();
-    };
-    tick();
+    });
+  }
+
+  /** How long an answer is held back. */
+  private suspense() {
+    return settings.quizFast ? SUSPENSE_MS * 0.6 : SUSPENSE_MS;
   }
 
   /** A slice won: it glows into the token with a burst of sparks. */
   private sliceWon(p: number, cat: number) {
     const at = centre(this.state.players[p].pos);
     let sparks = '';
-    for (let k = 0; k < 14; k++) {
-      const a = (k / 14) * Math.PI * 2;
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
       const r = 9 + Math.random() * 6;
       sparks += `<circle class="qz-spark" r="${(0.6 + Math.random() * 0.6).toFixed(2)}" fill="${k % 2 ? CAT_LIGHT[cat] : '#fbe7a6'}" style="--dx:${f(Math.cos(a) * r)}px;--dy:${f(Math.sin(a) * r)}px;--d:${Math.round(Math.random() * 120)}ms"/>`;
     }
@@ -732,9 +769,10 @@ export class QuizGame extends TableGame<QuizState> {
     this.liftBunny();
     this.aim(!animate);
     // A new turn: say whose.
+    // The phone passing between players on it: say whose turn it is.
     if (s.phase === 'roll' && s.turn !== this.announced && !this.walking && !this.lobby) {
       this.announced = s.turn;
-      this.banner(this.mine(s.turn) && this.here() <= 1 ? t('quiz.yourTurn') : t('lobby.turnOf', { name: this.name(s.turn) }), s.turn);
+      if (this.here() > 1 && this.mine(s.turn)) this.banner(t('lobby.turnOf', { name: this.name(s.turn) }), s.turn);
     }
   }
 
@@ -743,25 +781,23 @@ export class QuizGame extends TableGame<QuizState> {
     const host = this.root.parentElement?.style;
     // Above the question card while it's up (its place, not where it is mid-slide).
     const q = this.card.querySelector<HTMLElement>('.qz-q')!;
-    const top = this.card.classList.contains('open') && this.card.offsetLeft < this.root.clientWidth / 3 ? this.card.offsetTop + q.offsetTop : this.panel.offsetTop;
-    const below = this.root.clientHeight - top;
+    const top = this.card.classList.contains('open') && this.card.offsetLeft < this.root.clientWidth / 3 ? this.card.offsetTop + q.offsetTop - this.cardGrow : this.panel.offsetTop;
+    const below = this.root.clientHeight - top + (top === this.panel.offsetTop ? -6 : 4);
     if (this.panel.offsetLeft > this.root.clientWidth / 2 || !this.state) host?.removeProperty('--bunny-lift');
-    else host?.setProperty('--bunny-lift', `${Math.round(below - 6)}px`);
+    else host?.setProperty('--bunny-lift', `${Math.round(below)}px`);
   }
 
   private renderTokens(animate: boolean) {
     const s = this.state;
-    if (this.shown.length !== s.players.length || !animate) {
+    // Start from where everyone is (a new game, or a jump without animation), but never under a walk.
+    if (this.shown.length !== s.players.length || (!animate && !this.walking)) {
       this.shown = s.players.map((p) => p.pos);
       this.walkSeen = s.walkId;
-      this.walking = false;
     }
     // A new walk: hop the token along it, a space at a time.
     if (s.walkId !== this.walkSeen && s.walk.length) {
       this.walkSeen = s.walkId;
-      const end = s.walk[s.walk.length - 1];
-      const p = s.players.findIndex((pl, i) => pl.pos === end && this.shown[i] !== end);
-      const who = p < 0 ? s.turn : p;
+      const who = s.turn;
       const path = [...s.walk];
       this.walking = true;
       const stepOn = () => {
@@ -797,11 +833,12 @@ export class QuizGame extends TableGame<QuizState> {
       els = [...this.tokensEl.querySelectorAll<SVGGElement>('.qz-token')];
     }
     s.players.forEach((pl, p) => {
+      // Each player has their own spot round a shared space (always in the middle), so pieces
+      // don't shuffle about as others come and go.
       const here = at.get(this.shown[p])!;
-      const k = here.indexOf(p);
       const [cx, cy] = centre(this.shown[p]);
-      const spread = here.length > 1 ? (this.shown[p] === HUB ? 8 : 4.6) : 0;
-      const a = (k / here.length) * Math.PI * 2 - Math.PI / 2;
+      const spread = this.shown[p] === HUB ? 8 : here.length > 1 ? 4.6 : 0;
+      const a = (p / s.players.length) * Math.PI * 2 - Math.PI / 2;
       const el = els[p];
       el.style.transform = `translate(${f(cx + spread * Math.cos(a))}px,${f(cy + spread * Math.sin(a))}px)`;
       el.classList.toggle('turn', p === s.turn && s.phase !== 'over');
@@ -817,9 +854,6 @@ export class QuizGame extends TableGame<QuizState> {
         hop.classList.add('hopping');
       }
     });
-    // The player whose turn it is on top.
-    const top = els[s.turn];
-    if (top && this.tokensEl.lastElementChild !== top) this.tokensEl.appendChild(top);
   }
 
   private renderOptions() {
@@ -832,38 +866,50 @@ export class QuizGame extends TableGame<QuizState> {
     this.optsEl.innerHTML = show ? Object.keys(s.options).map((n) => highlightSvg(Number(n))).join('') : '';
   }
 
+  /** The panel is built once (so the die can tumble); each render updates its words and state. */
   private renderPanel() {
     const s = this.state;
-    if (this.dealing) {
-      this.panel.innerHTML = `<div class="qz-turn"><b>${t('quiz.dealing')}</b><small><span class="lobby-dots"></span></small></div>`;
+    const P = this.panel;
+    const medal = P.querySelector<HTMLElement>('.qz-medal')!;
+    const name = P.querySelector<HTMLElement>('.qz-turn b')!;
+    const line = P.querySelector<HTMLElement>('.qz-turn small')!;
+    const die = P.querySelector<HTMLButtonElement>('.qz-die')!;
+    const takeover = P.querySelector<HTMLButtonElement>('.qz-takeover')!;
+    P.classList.toggle('dealing', this.dealing);
+    if (this.dealing || !s) {
+      medal.innerHTML = '';
+      name.textContent = this.dealing ? t('quiz.dealing') : '';
+      line.innerHTML = this.dealing ? '<span class="lobby-dots"></span>' : '';
+      die.disabled = true;
+      die.classList.remove('ready');
+      takeover.hidden = true;
       return;
     }
-    if (!s) return;
     const p = s.turn;
     const mine = this.mine(p);
     const who = this.name(p);
-    let line = '';
-    if (s.phase === 'roll') line = mine ? t('quiz.tapToRoll') : t('quiz.rolling', { who });
-    else if (s.phase === 'move') line = mine ? t('quiz.pickSpace') : t('quiz.moving', { who });
-    else if (s.phase === 'pick') line = mine ? t('quiz.pickCat') : t('quiz.picking', { who });
-    else if (s.phase === 'fetch' || s.phase === 'ask') line = t('quiz.asking', { cat: catName(s.cat ?? 0) });
-    else if (s.phase === 'reveal') line = s.q && s.chose === s.q.answer ? t('quiz.right') : t('quiz.wrong');
-    else if (s.phase === 'over') line = t('quiz.wins', { who: s.winner !== null ? this.name(s.winner) : '' });
-    if (this.rolling) line = t('quiz.rollingDie');
-    const ready = sliceCount(s.players[p]) >= s.goal && s.phase !== 'over';
-    const canRoll = mine && s.phase === 'roll' && !this.walking;
-    const takeover = this.idle && !this.guest && s.seats[p]?.kind === 'online';
-    const die = this.panel.querySelector<HTMLElement>('.qz-die');
-    // Mid-roll the die is left tumbling; only the words change.
-    if (this.rolling && die) {
-      this.panel.querySelector('.qz-turn small')!.innerHTML = line;
-      return;
+    let words = '';
+    if (this.rolling) words = t('quiz.rollingDie');
+    else if (s.phase === 'roll') words = mine ? t('quiz.tapToRoll') : t('quiz.rolling', { who });
+    else if (s.phase === 'move') words = mine ? t('quiz.pickSpace') : t('quiz.moving', { who });
+    else if (s.phase === 'pick') words = mine ? t('quiz.pickCat') : t('quiz.picking', { who });
+    else if (s.phase === 'fetch' || s.phase === 'ask') words = t('quiz.asking', { cat: catName(s.cat ?? 0) });
+    else if (s.phase === 'reveal') words = this.revealedFor !== s.q?.id ? t('quiz.waitForIt') : s.q && s.chose === s.q.answer ? t('quiz.right') : t('quiz.wrong');
+    else if (s.phase === 'over') words = t('quiz.wins', { who: s.winner !== null ? this.name(s.winner) : '' });
+    const key = `${p}:${s.players[p].slices.map(Number).join('')}`;
+    if (medal.dataset.key !== key) {
+      medal.dataset.key = key;
+      medal.innerHTML = pieceIcon(p, s.players[p].slices);
     }
-    const face = s.roll ?? (die ? Number(die.dataset.v) || 5 : 5);
-    this.panel.innerHTML = `<span class="qz-medal">${pieceIcon(p, s.players[p].slices)}</span>
-      <div class="qz-turn"><b>${who}${ready ? ` <em>${t('quiz.headIn')}</em>` : ''}</b><small>${line}</small></div>
-      <button type="button" class="qz-die${canRoll ? ' ready' : ''}" data-v="${face}"${canRoll ? '' : ' disabled'} aria-label="${t('quiz.roll')}">${dieSvg(face)}</button>
-      ${takeover ? `<button type="button" class="qz-takeover">${t('quiz.takeOver', { who })}</button>` : ''}`;
+    const ready = sliceCount(s.players[p]) >= s.goal && s.phase !== 'over';
+    name.innerHTML = `${who}${ready ? ` <em>${t('quiz.headIn')}</em>` : ''}`;
+    line.innerHTML = words;
+    const canRoll = mine && s.phase === 'roll' && !this.walking && !this.rolling;
+    die.disabled = !canRoll;
+    die.classList.toggle('ready', canRoll);
+    const idle = this.idle && !this.guest && s.seats[p]?.kind === 'online';
+    takeover.hidden = !idle;
+    if (idle) takeover.innerHTML = t('quiz.takeOver', { who });
   }
 
   private renderCard() {
@@ -901,29 +947,65 @@ export class QuizGame extends TableGame<QuizState> {
           : `${head}<p class="qz-text qz-loading"><span class="lobby-dots"></span></p>`;
       }
     }
-    // What changes within a question: who may answer, then how it went.
+    // What changes within a question: who may answer, the wait once they have, then how it went.
     if (s.q && s.phase !== 'pick') {
       const reveal = s.phase === 'reveal';
+      if (reveal && this.suspenseFor !== s.q.id) this.holdBack();
+      const out = reveal && this.revealedFor === s.q.id;
+      const waiting = reveal && !out;
+      q.classList.toggle('waiting', waiting);
       q.querySelectorAll<HTMLButtonElement>('button[data-i]').forEach((b) => {
         const i = Number(b.dataset.i);
         b.disabled = reveal || !mine;
-        b.classList.toggle('right', reveal && i === s.q!.answer);
-        b.classList.toggle('wrong', reveal && i === s.chose && i !== s.q!.answer);
-        b.classList.toggle('dim', reveal && i !== s.q!.answer && i !== s.chose);
+        b.classList.toggle('locked', waiting && i === s.chose);
+        b.classList.toggle('right', out && i === s.q!.answer);
+        b.classList.toggle('wrong', out && i === s.chose && i !== s.q!.answer);
+        b.classList.toggle('dim', out && i !== s.q!.answer && i !== s.chose);
       });
       const answering = q.querySelector<HTMLElement>('.qz-answering');
-      if (answering) answering.innerHTML = !mine && !reveal ? t('quiz.answering', { who: this.name(s.turn) }) : '';
-      const after = q.querySelector<HTMLElement>('.qz-after');
-      if (after && reveal && !after.childElementCount) {
-        const right = s.chose === s.q.answer;
-        after.innerHTML = `<p class="${right ? 'right' : 'wrong'}">${right ? (s.final ? t('quiz.winner') : s.won ? t('quiz.wonSlice', { cat: catName(cat) }) : t('quiz.right')) : t('quiz.wrongWas', { answer: esc(s.q.choices[s.q.answer]) })}</p>${s.q.why ? `<p class="qz-why">${esc(s.q.why)}</p>` : ''}`;
-      }
+      if (answering) answering.innerHTML = waiting ? (mine && this.here() <= 1 ? t('quiz.lockedIn') : t('quiz.lockedInWho', { who: this.name(s.turn) })) : !mine && !reveal ? t('quiz.answering', { who: this.name(s.turn) }) : '';
+      q.querySelector('.qz-after')?.classList.toggle('shown', out);
     }
     if (!c.classList.contains('open')) {
       c.classList.add('open');
       this.liftBunny();
       // The camera moves once the card's in place.
-      window.setTimeout(() => this.aim(), 60);
+      window.setTimeout(() => this.aim(), 120);
     }
+  }
+
+  /**
+   * An answer's in: hold it back a moment. The card quietly makes room for what comes after (so
+   * nothing jumps when it's out), a few soft ticks, then the answer.
+   */
+  private holdBack() {
+    const s = this.state;
+    const q = s.q!;
+    const id = q.id;
+    this.suspenseFor = id;
+    const after = this.card.querySelector<HTMLElement>('.qz-after');
+    if (after) {
+      const right = s.chose === q.answer;
+      const cat = s.cat ?? 0;
+      after.innerHTML = `<p class="${right ? 'right' : 'wrong'}">${right ? (s.final ? t('quiz.winner') : s.won ? t('quiz.wonSlice', { cat: catName(cat) }) : t('quiz.right')) : t('quiz.wrongWas', { answer: esc(q.choices[q.answer]) })}</p>${q.why ? `<p class="qz-why">${esc(q.why)}</p>` : ''}`;
+      after.style.height = '0px';
+      const h = after.scrollHeight;
+      void after.offsetHeight;
+      after.style.height = `${h}px`;
+      // Room for it, as far as the card can grow.
+      const qEl = this.card.querySelector<HTMLElement>('.qz-q')!;
+      this.cardGrow = Math.max(0, Math.min(h, qEl.offsetTop + this.card.offsetTop - 12));
+      this.aim();
+      this.liftBunny();
+    }
+    const ms = this.suspense();
+    for (let k = 1; k * 600 < ms; k++) this.after(`tick${k}`, k * 600, () => sfx.ui(false));
+    this.after('suspense', ms, () => {
+      if (this.state?.q?.id !== id) return;
+      this.revealedFor = id;
+      this.cardGrow = 0;
+      this.revealed();
+      this.render();
+    });
   }
 }

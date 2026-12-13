@@ -438,6 +438,8 @@
   "lobby.offline": "Onlinespel går inte just nu",
   "join.titleAt": "Gå med vid {table}",
   "join.players": "{n} av {max} spelare",
-  "quiz.yourTurn": "Din tur",
-  "quiz.dealing": "Blandar frågorna"
+  "quiz.dealing": "Blandar frågorna",
+  "quiz.waitForIt": "Och svaret är…",
+  "quiz.lockedIn": "Låst…",
+  "quiz.lockedInWho": "{who} har låst sitt svar…"
 }

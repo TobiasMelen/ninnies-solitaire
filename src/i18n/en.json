@@ -438,6 +438,8 @@
   "lobby.offline": "Online play isn't available right now",
   "join.titleAt": "Join {table}",
   "join.players": "{n} of {max} players",
-  "quiz.yourTurn": "Your turn",
-  "quiz.dealing": "Shuffling the questions"
+  "quiz.dealing": "Shuffling the questions",
+  "quiz.waitForIt": "And the answer is…",
+  "quiz.lockedIn": "Locked in…",
+  "quiz.lockedInWho": "{who} has locked in…"
 }

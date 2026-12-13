@@ -20,7 +20,7 @@ export const R_OUT = 96;
 export const R_IN = 76;
 export const HUB_R = 16;
 const CELL = (R_IN - HUB_R) / 5;
-export const FULL = 106;
+export const FULL = 101;
 
 const polar = (r: number, deg: number): [number, number] => {
   const a = (deg * Math.PI) / 180;
@@ -66,13 +66,16 @@ function defs() {
   let d = '';
   for (let c = 0; c < CATS; c++) {
     // Lit from the rim: deep towards the middle of the board, bright at the outside.
-    d += `<radialGradient id="qz-c${c}" cx="0" cy="0" r="${R_OUT}" gradientUnits="userSpaceOnUse"><stop offset=".15" stop-color="${CAT_DEEP[c]}"/><stop offset=".78" stop-color="${CAT_COLOURS[c]}"/><stop offset="1" stop-color="${CAT_LIGHT[c]}"/></radialGradient>`;
+    d += `<radialGradient id="qz-c${c}" cx="0" cy="0" r="${R_OUT}" gradientUnits="userSpaceOnUse"><stop offset=".3" stop-color="${CAT_COLOURS[c]}"/><stop offset=".79" stop-color="${CAT_COLOURS[c]}"/><stop offset="1" stop-color="${CAT_LIGHT[c]}"/></radialGradient>`;
+    // The middle's colours, brighter towards the rosette.
+    d += `<radialGradient id="qz-h${c}" cx="0" cy="0" r="${HUB_R}" gradientUnits="userSpaceOnUse"><stop offset=".2" stop-color="${CAT_LIGHT[c]}"/><stop offset="1" stop-color="${CAT_COLOURS[c]}"/></radialGradient>`;
     // A domed look for small round things (medallions, slices in a piece).
     d += `<radialGradient id="qz-d${c}" cx=".35" cy=".3" r=".9"><stop offset="0" stop-color="${CAT_LIGHT[c]}"/><stop offset="1" stop-color="${CAT_DEEP[c]}"/></radialGradient>`;
   }
   for (let p = 0; p < PLAYER_LIGHT.length; p++)
     d += `<radialGradient id="qz-p${p}" cx=".35" cy=".3" r=".85"><stop offset="0" stop-color="${PLAYER_LIGHT[p]}"/><stop offset="1" stop-color="${PLAYER_DEEP[p]}"/></radialGradient>`;
-  d += `<radialGradient id="qz-wood" cx="0" cy="0" r="${FULL}" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4a2e1b"/><stop offset=".7" stop-color="#2c1a0f"/><stop offset="1" stop-color="#1a0f08"/></radialGradient>
+  d += `<radialGradient id="qz-field" cx="0" cy="0" r="${R_IN}" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#8a6440"/><stop offset=".55" stop-color="#6b4a2c"/><stop offset="1" stop-color="#4a3019"/></radialGradient>
+    <linearGradient id="qz-sheen" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#000" stop-opacity=".28"/><stop offset=".3" stop-color="#fff" stop-opacity=".08"/><stop offset=".5" stop-color="#fff" stop-opacity=".22"/><stop offset=".7" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-color="#000" stop-opacity=".28"/></linearGradient>
     <linearGradient id="qz-gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fbe7a6"/><stop offset=".45" stop-color="#c99a3c"/><stop offset=".7" stop-color="#f3d27f"/><stop offset="1" stop-color="#8c6420"/></linearGradient>
     <radialGradient id="qz-ivory" cx="0" cy="0" r="${R_OUT}" gradientUnits="userSpaceOnUse"><stop offset=".75" stop-color="#cdbb93"/><stop offset="1" stop-color="#f3ead2"/></radialGradient>
     <filter id="qz-shadow" x="-50%" y="-50%" width="200%" height="200%"><feDropShadow dx=".4" dy="1.1" stdDeviation=".9" flood-color="#000" flood-opacity=".6"/></filter>
@@ -96,8 +99,13 @@ function outline(n: number) {
   if (n < RING) return { d: sector(n, R_IN, R_OUT) };
   const s = Math.floor((n - RING) / 5);
   const j = (n - RING) % 5;
-  return { d: `M-6.6 ${f(-(R_IN - j * CELL))}h13.2v${f(CELL)}h-13.2z`, turn: s * 7 * STEP };
+  const [top, bottom] = [R_IN - j * CELL, R_IN - (j + 1) * CELL];
+  const [wt, wb] = [halfWidth(top), halfWidth(bottom)];
+  return { d: `M${f(-wt)} ${f(-top)}H${f(wt)}L${f(wb)} ${f(-bottom)}H${f(-wb)}Z`, turn: s * 7 * STEP };
 }
+
+/** Spokes taper towards the middle: half their width at radius r. */
+const halfWidth = (r: number) => 4.6 + ((r - HUB_R) / (R_IN - HUB_R)) * 3;
 
 const shape = (n: number, attrs: string) => {
   const o = outline(n);
@@ -106,16 +114,15 @@ const shape = (n: number, attrs: string) => {
 
 export function boardSvg() {
   let out = defs();
-  // The walnut disc with its gilded rims.
-  out += `<circle r="${FULL - 2}" fill="url(#qz-wood)"/>`;
-  out += `<circle r="${FULL - 3}" fill="none" stroke="url(#qz-gold)" stroke-width="1.6"/>`;
-  out += `<circle r="${R_OUT + 2.6}" fill="none" stroke="url(#qz-gold)" stroke-width="1"/>`;
-  out += `<circle r="${R_IN - 1.6}" fill="#24160c" stroke="url(#qz-gold)" stroke-width=".8"/>`;
-  // Fine tooling on the wood between the rims.
-  for (let i = 0; i < 84; i++) {
-    const [x, y] = polar(FULL - 5.6, i * (360 / 84));
-    out += `<circle cx="${f(x)}" cy="${f(y)}" r=".45" fill="#c99a3c" opacity=".55"/>`;
+  // A slim gilded rim, and inside the ring a warm field with a faint gold star between the spokes.
+  out += `<circle r="${R_OUT + 2.4}" fill="#1c1109" stroke="url(#qz-gold)" stroke-width="1.1"/>`;
+  out += `<circle r="${R_IN - 1}" fill="url(#qz-field)" stroke="url(#qz-gold)" stroke-width=".7"/>`;
+  let rays = '';
+  for (let k = 0; k < 12; k++) {
+    const [x, y] = polar(R_IN - 4, k * 30 + 30);
+    rays += `<path d="M0 0L${f(x)} ${f(y)}" stroke="#e9c87a" stroke-width="${k % 2 ? 0.35 : 0.6}" opacity=".35"/>`;
   }
+  out += `<g pointer-events="none">${rays}<circle r="${(R_IN + HUB_R) / 2}" fill="none" stroke="#e9c87a" stroke-width=".4" opacity=".3" stroke-dasharray="1 2.2"/></g>`;
   let spaces = '';
   for (let n = 0; n < RING; n++) {
     const sp = space(n);
@@ -128,6 +135,22 @@ export function boardSvg() {
       spaces += shape(n, `class="qz-space" data-n="${n}" fill="url(#qz-c${(space(n) as { cat: number }).cat})"`);
     }
   out += `<g class="qz-spaces">${spaces}</g>`;
+  // Each spoke: a sheen across it (so it reads as a rounded lane), an inlaid edge on every space,
+  // and gold rails down both sides.
+  let lanes = '';
+  for (let s = 0; s < CATS; s++) {
+    let inlay = '';
+    for (let j = 0; j < 5; j++) {
+      const [top, bottom] = [R_IN - j * CELL, R_IN - (j + 1) * CELL];
+      const [wt, wb] = [halfWidth(top) - 1.1, halfWidth(bottom) - 1.1];
+      inlay += `<path d="M${f(-wt)} ${f(-top + 1.1)}H${f(wt)}L${f(wb)} ${f(-bottom - 1.1)}H${f(-wb)}Z" fill="none" stroke="#fff" stroke-opacity=".3" stroke-width=".45"/>`;
+    }
+    const [wo, wi] = [halfWidth(R_IN), halfWidth(HUB_R)];
+    lanes += `<g transform="rotate(${f(s * 7 * STEP)})"><path d="M${f(-wo)} ${-R_IN}H${f(wo)}L${f(wi)} ${-HUB_R}H${f(-wi)}Z" fill="url(#qz-sheen)"/>${inlay}<path d="M${f(-wo)} ${-R_IN}L${f(-wi)} ${-HUB_R}M${f(wo)} ${-R_IN}L${f(wi)} ${-HUB_R}" stroke="url(#qz-gold)" stroke-width=".8"/></g>`;
+  }
+  // The ring's spaces get an inlaid edge too.
+  for (let n = 0; n < RING; n++) lanes += `<path d="${sector(n, R_IN + 1.1, R_OUT - 1.1)}" fill="none" stroke="#fff" stroke-opacity=".28" stroke-width=".45"/>`;
+  out += `<g pointer-events="none">${lanes}</g>`;
   // Emblems: a medallion on each big space, a curling arrow on each roll-again.
   for (let n = 0; n < RING; n++) {
     const sp = space(n);
@@ -139,7 +162,7 @@ export function boardSvg() {
   }
   // The middle: the six colours round a gilded rosette.
   let hub = '';
-  for (let c = 0; c < CATS; c++) hub += wedge(HUB_R, c, `url(#qz-c${c})`, 'stroke="#1a0f08" stroke-width=".5"');
+  for (let c = 0; c < CATS; c++) hub += wedge(HUB_R, c, `url(#qz-h${c})`, 'stroke="#3a2412" stroke-width=".5"');
   let rosette = '';
   for (let k = 0; k < 12; k++) rosette += `<ellipse rx="1.1" ry="3.4" cy="-2.6" transform="rotate(${k * 30})" fill="url(#qz-gold)" opacity=".9"/>`;
   out += `<g class="qz-space hub" data-n="${HUB}">${hub}<circle r="${HUB_R}" fill="none" stroke="url(#qz-gold)" stroke-width="1.2"/><g pointer-events="none">${rosette}<circle r="2" fill="#5b3c12"/></g></g>`;
