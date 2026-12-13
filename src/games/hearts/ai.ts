@@ -39,7 +39,7 @@ export const ADVISOR: Skill = { mistakes: 0, moonAwareness: 1, samples: 40 };
 /** How imagined hands are played out. */
 const PLAYOUT: Skill = { mistakes: 0, moonAwareness: 1, samples: 0 };
 
-const LEVELS = [EASY, STEADY, SHARP];
+export const LEVELS = [EASY, STEADY, SHARP];
 /** Each opponent's level is drawn from the game's seed: random per game, the same on resume. */
 export const skillFor = (seed: number, seat: Seat): Skill =>
   LEVELS[Math.floor(mulberry32((seed ^ Math.imul(seat, 0x9e3779b1)) >>> 0)() * LEVELS.length)];

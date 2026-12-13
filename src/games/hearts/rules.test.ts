@@ -12,6 +12,7 @@ import {
   playCard,
   startHand,
   value,
+  viewFrom,
 } from './rules';
 
 /** AI strength comparisons are slow; they run with `npm run test:strength`. */
@@ -166,5 +167,19 @@ describe('skill levels', () => {
       if (before.lead && card.suit !== before.lead) expect(s.voids![before.seat]).toContain(before.lead);
     }
     expect(s.voids!.some((v) => v)).toBe(true);
+  });
+});
+
+describe('viewFrom', () => {
+  it('turns the table so the given seat is at the bottom', () => {
+    const s = newGame(7, { passing: true, target: 100, moonSubtracts: false });
+    for (const seat of SEATS) choosePass(s, seat, s.hands[seat].slice(0, 3));
+    const v = viewFrom(s, 2);
+    expect(v.hands[0]).toEqual(s.hands[2]);
+    expect(v.hands[1]).toEqual(s.hands[3]);
+    expect(v.turn).toBe((s.turn + 2) % 4);
+    expect(v.received).toEqual(s.got![2]);
+    // Whoever leads has the same plays in the turned view.
+    expect(legalPlays(v, ((s.turn + 2) % 4) as Seat).map((c) => c.id)).toEqual(legalPlays(s, s.turn).map((c) => c.id));
   });
 });

@@ -51,6 +51,12 @@ export interface HeartsState {
   history: number[][];
   /** Seat that shot the moon in the last finished hand, if any. */
   moon: Seat | null;
+  /** Cards each seat got by passing this hand (ids), for showing them to whoever got them. */
+  got?: number[][];
+  /** Who sits where (people and computer players), for a game played together. */
+  players?: { kind: string; name: string; level?: number; style?: string; client?: string }[];
+  /** Hosting: the room code guests play in, to reopen it after a reload. */
+  room?: string;
 }
 
 const SUITS: Suit[] = ['C', 'D', 'S', 'H'];
@@ -107,6 +113,7 @@ export function startHand(s: HeartsState) {
   s.passDir = s.options.passing ? PASS_CYCLE[s.handNo % 4] : 'none';
   s.passes = [null, null, null, null];
   s.received = [];
+  s.got = [[], [], [], []];
   s.trick = [];
   s.lastTrick = [];
   s.lastWinner = null;
@@ -135,6 +142,7 @@ export function choosePass(s: HeartsState, seat: Seat, cards: Card[]) {
       const to = passTarget(s, from);
       s.hands[to].push(...moving[from]);
       if (to === 0) s.received = moving[from].map((c) => c.id);
+      if (s.got) s.got[to] = moving[from].map((c) => c.id);
     }
     s.hands.forEach(sortHand);
     beginPlay(s);
@@ -234,3 +242,32 @@ export const leaders = (s: HeartsState) => {
 
 /** Every card already played this hand (for the AI's card counting). */
 export const playedCards = (s: HeartsState) => [...s.taken.flat(), ...s.trick.map((p) => p.card)];
+
+/**
+ * The game as seen from another seat: seat `k` becomes seat 0 (the bottom of the screen) and the
+ * others follow round the table in play order, so left, right and across stay where they were.
+ */
+export function viewFrom(s: HeartsState, k: number): HeartsState {
+  if (!k) return s;
+  const to = (seat: Seat) => ((seat - k + 4) % 4) as Seat;
+  const turn = <T>(xs: T[]) => SEATS.map((v) => xs[(v + k) % 4]);
+  const plays = (ps: Play[]) => ps.map((p) => ({ seat: to(p.seat), card: p.card }));
+  return {
+    ...s,
+    hands: turn(s.hands),
+    passes: turn(s.passes),
+    received: s.got?.[k] ?? [],
+    got: s.got && turn(s.got),
+    trick: plays(s.trick),
+    lastTrick: plays(s.lastTrick),
+    lastWinner: s.lastWinner === null ? null : to(s.lastWinner),
+    leader: to(s.leader),
+    turn: to(s.turn),
+    voids: s.voids && turn(s.voids),
+    taken: turn(s.taken),
+    scores: turn(s.scores),
+    history: s.history.map(turn),
+    moon: s.moon === null ? null : to(s.moon),
+    players: s.players && turn(s.players),
+  };
+}
